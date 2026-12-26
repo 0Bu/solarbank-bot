@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "solarbank-bot Helm values",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "pullPolicy": { "type": "string", "enum": ["Always", "IfNotPresent", "Never"] }
+      },
+      "required": ["repository", "pullPolicy"]
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": { "name": { "type": "string", "minLength": 1 } },
+        "required": ["name"]
+      }
+    },
+    "fullnameOverride": { "type": "string" },
+    "replicaCount": { "type": "integer", "enum": [0, 1] },
+    "solix": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "country": { "type": "string", "pattern": "^[A-Za-z]{2}$" },
+        "siteID": { "type": "string" },
+        "deviceSN": { "type": "string" },
+        "apiBaseURL": { "type": "string" },
+        "httpTimeout": { "type": "string", "minLength": 2 },
+        "existingSecret": { "type": "string" },
+        "email": { "type": "string" },
+        "password": { "type": "string" }
+      }
+    },
+    "mqtt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "host": { "type": "string" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "topic": { "type": "string", "minLength": 1 },
+        "clientID": { "type": "string" },
+        "username": { "type": "string" },
+        "existingSecret": { "type": "string" }
+      }
+    },
+    "homeAssistant": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "discovery": { "type": "boolean" },
+        "discoveryPrefix": { "type": "string", "minLength": 1 },
+        "entityIdMode": { "type": "string", "enum": ["dropin", "prefixed"] }
+      }
+    },
+    "polling": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fastInterval": { "type": "string", "minLength": 2 },
+        "slowInterval": { "type": "string", "minLength": 2 },
+        "readAfterWriteDelay": { "type": "string", "minLength": 1 },
+        "authBackoffInitial": { "type": "string", "minLength": 2 },
+        "authBackoffMax": { "type": "string", "minLength": 2 }
+      }
+    },
+    "guard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cooldown": { "type": "string", "minLength": 1 },
+        "maxWrites24h": { "type": "integer", "minimum": 1, "maximum": 500 }
+      }
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": { "type": "integer", "minimum": 1024, "maximum": 65535 }
+      }
+    },
+    "logging": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": { "type": "string", "enum": ["debug", "info", "warn", "error"] },
+        "format": { "type": "string", "enum": ["json", "text"] }
+      }
+    },
+    "resources": { "type": "object" },
+    "nodeSelector": { "type": "object" },
+    "tolerations": { "type": "array" },
+    "affinity": { "type": "object" },
+    "podAnnotations": { "type": "object" },
+    "podSecurityContext": { "type": "object" },
+    "securityContext": { "type": "object" }
+  }
+}

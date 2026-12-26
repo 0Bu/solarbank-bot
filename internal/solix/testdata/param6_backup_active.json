@@ -1,0 +1,32 @@
+{
+  "mode_type": 4,
+  "custom_rate_plan": [
+    {
+      "index": 0,
+      "week": [0, 1, 2, 3, 4, 5, 6],
+      "ranges": [
+        {
+          "start_time": "00:00",
+          "end_time": "24:00",
+          "power": 0
+        }
+      ]
+    }
+  ],
+  "blend_plan": null,
+  "manual_backup": {
+    "ranges": [
+      {
+        "id": 1,
+        "start_time": 1776765600,
+        "end_time": 1776780000
+      }
+    ],
+    "switch": true
+  },
+  "use_time": null,
+  "schedule_mode": {
+    "last_select_mode": 4
+  },
+  "reserved_soc": 30
+}

@@ -1,0 +1,16 @@
+# Binaries and build outputs
+/solarbank-bot
+/bin/
+/dist/
+*.out
+coverage.txt
+
+# Local env and secrets
+.env
+.env.local
+*.sops.dec.yaml
+
+# Editor & OS
+.DS_Store
+.idea/
+.vscode/

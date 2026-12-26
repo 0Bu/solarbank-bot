@@ -1,0 +1,82 @@
+image:
+  repository: ghcr.io/0bu/solarbank-bot
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+fullnameOverride: ""
+# Must be 0 or 1: concurrent pods would share the same Anker Cloud account
+# and trigger session kickouts.
+replicaCount: 1
+
+solix:
+  country: "DE"
+  siteID: ""
+  deviceSN: ""
+  apiBaseURL: ""
+  httpTimeout: "15s"
+  # Supply credentials via existingSecret (recommended, keys SOLIX_EMAIL and
+  # SOLIX_PASSWORD) OR inline email+password (dev only, never commit secrets).
+  existingSecret: ""
+  email: ""
+  password: ""
+
+mqtt:
+  host: ""
+  port: 1883
+  topic: "solarbank-bot"
+  clientID: ""
+  username: ""
+  existingSecret: "" # optional secret with MQTT_PASSWORD key
+
+homeAssistant:
+  discovery: true
+  discoveryPrefix: "homeassistant"
+  # "dropin" emits exact 1:1 anker_solix entity IDs; "prefixed" emits isolated solarbank_bot_* IDs.
+  entityIdMode: "dropin"
+
+polling:
+  fastInterval: "60s"
+  slowInterval: "300s"
+  readAfterWriteDelay: "2s"
+  authBackoffInitial: "30s"
+  authBackoffMax: "30m"
+
+guard:
+  cooldown: "30s"
+  maxWrites24h: 40
+
+health:
+  port: 8080
+
+logging:
+  level: "info"
+  format: "json"
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 16Mi
+  limits:
+    memory: 64Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+podAnnotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL

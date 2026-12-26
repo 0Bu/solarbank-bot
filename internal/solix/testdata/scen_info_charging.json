@@ -1,0 +1,52 @@
+{
+  "site_info": {
+    "site_id": "site-heim-001",
+    "site_name": "Heim"
+  },
+  "solarbank_info": {
+    "solarbank_list": [
+      {
+        "device_pn": "A17C5",
+        "device_sn": "SN17C5TEST0001",
+        "device_name": "Solarbank 3 E2700 Pro",
+        "battery_power": "74",
+        "charging_power": "9999",
+        "photovoltaic_power": "1420",
+        "output_power": "320",
+        "battery_energy": "2010",
+        "charging_status": "3",
+        "status": "1",
+        "err_code": 0,
+        "sub_package_num": 1,
+        "main_version": "v1.0.5.8"
+      }
+    ],
+    "total_charging_power": "1100",
+    "power_unit": "W",
+    "charging_status": "3",
+    "total_battery_power": "0.74",
+    "total_photovoltaic_power": "1420",
+    "total_output_power": "320",
+    "battery_discharge_power": "0",
+    "ac_power": "320",
+    "to_home_load": "315",
+    "solar_power_1": "380",
+    "solar_power_2": "360",
+    "solar_power_3": "350",
+    "solar_power_4": "330",
+    "grid_to_battery_power": "0",
+    "pei_heating_power": "0"
+  },
+  "statistics": [
+    {
+      "type": "1",
+      "total": "412.65",
+      "unit": "kwh"
+    },
+    {
+      "type": "2",
+      "total": "411.41",
+      "unit": "kg"
+    }
+  ]
+}

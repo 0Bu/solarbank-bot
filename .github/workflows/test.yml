@@ -1,0 +1,94 @@
+name: test
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -s -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt found unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: vet
+        run: go vet ./...
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+      - name: test with race detector
+        run: go test -race -count=1 ./...
+      - name: build static binary
+        run: CGO_ENABLED=0 go build -trimpath ./cmd/solarbank-bot
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: lint chart (existingSecret)
+        run: |
+          helm lint --strict chart \
+            --set solix.existingSecret=solarbank-bot \
+            --set mqtt.host=mosquitto.default.svc.cluster.local
+      - name: template chart (dropin & prefixed)
+        run: |
+          helm template solarbank-bot chart \
+            --set solix.existingSecret=solarbank-bot \
+            --set mqtt.host=mosquitto.default.svc.cluster.local \
+            --set homeAssistant.entityIdMode=dropin >/dev/null
+          helm template solarbank-bot chart \
+            --set solix.existingSecret=solarbank-bot \
+            --set mqtt.host=mosquitto.default.svc.cluster.local \
+            --set homeAssistant.entityIdMode=prefixed \
+            --set replicaCount=0 >/dev/null
+          helm template solarbank-bot chart \
+            --set solix.email=bot@example.com \
+            --set solix.password=dummy-test-pass \
+            --set mqtt.host=mosquitto.default.svc.cluster.local >/dev/null
+      - name: negative guard checks
+        run: |
+          if helm template solarbank-bot chart \
+               --set mqtt.host=mosquitto.default.svc.cluster.local >/dev/null 2>&1; then
+            echo "::error::chart must reject missing credentials"
+            exit 1
+          fi
+          if helm template solarbank-bot chart \
+               --set solix.existingSecret=solarbank-bot \
+               --set solix.email=bot@example.com \
+               --set solix.password=dummy \
+               --set mqtt.host=mosquitto.default.svc.cluster.local >/dev/null 2>&1; then
+            echo "::error::chart must reject both existingSecret and inline credentials"
+            exit 1
+          fi
+          if helm template solarbank-bot chart \
+               --set solix.existingSecret=solarbank-bot >/dev/null 2>&1; then
+            echo "::error::chart must reject missing mqtt.host"
+            exit 1
+          fi
+          if helm template solarbank-bot chart \
+               --set solix.existingSecret=solarbank-bot \
+               --set mqtt.host=mosquitto.default.svc.cluster.local \
+               --set replicaCount=2 >/dev/null 2>&1; then
+            echo "::error::chart must reject replicaCount > 1"
+            exit 1
+          fi

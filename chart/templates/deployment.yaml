@@ -1,0 +1,155 @@
+{{- if not .Values.mqtt.host -}}
+{{- fail "mqtt.host is required (e.g. mosquitto.default.svc.cluster.local)" -}}
+{{- end -}}
+{{- $hasExisting := not (empty .Values.solix.existingSecret) -}}
+{{- $hasInline := and (not (empty .Values.solix.email)) (not (empty .Values.solix.password)) -}}
+{{- if and $hasExisting $hasInline -}}
+{{- fail "supply Anker SOLIX credentials via either solix.existingSecret OR inline solix.email+solix.password, not both" -}}
+{{- end -}}
+{{- if and (not $hasExisting) (not $hasInline) -}}
+{{- fail "supply Anker SOLIX credentials via solix.existingSecret (recommended) or solix.email+solix.password" -}}
+{{- end -}}
+{{- if not (has (toString .Values.replicaCount) (list "0" "1")) -}}
+{{- fail "replicaCount must be 0 or 1; concurrent pods would cause Anker Cloud session kickouts" -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "solarbank-bot.fullname" . | quote }}
+  labels:
+    {{- include "solarbank-bot.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  revisionHistoryLimit: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "solarbank-bot.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "solarbank-bot.selectorLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ .Chart.Name | quote }}
+          image: {{ printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: health
+              containerPort: {{ .Values.health.port }}
+              protocol: TCP
+          env:
+            - name: SOLIX_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "solarbank-bot.secretName" . | quote }}
+                  key: SOLIX_EMAIL
+            - name: SOLIX_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "solarbank-bot.secretName" . | quote }}
+                  key: SOLIX_PASSWORD
+            - name: SOLIX_COUNTRY
+              value: {{ .Values.solix.country | quote }}
+            {{- if .Values.solix.siteID }}
+            - name: SOLIX_SITE_ID
+              value: {{ .Values.solix.siteID | quote }}
+            {{- end }}
+            {{- if .Values.solix.deviceSN }}
+            - name: SOLIX_DEVICE_SN
+              value: {{ .Values.solix.deviceSN | quote }}
+            {{- end }}
+            {{- if .Values.solix.apiBaseURL }}
+            - name: SOLIX_API_BASE_URL
+              value: {{ .Values.solix.apiBaseURL | quote }}
+            {{- end }}
+            - name: HTTP_TIMEOUT
+              value: {{ .Values.solix.httpTimeout | quote }}
+            - name: MQTT_HOST
+              value: {{ .Values.mqtt.host | quote }}
+            - name: MQTT_PORT
+              value: {{ .Values.mqtt.port | quote }}
+            - name: MQTT_TOPIC
+              value: {{ .Values.mqtt.topic | quote }}
+            - name: MQTT_CLIENT_ID
+              value: {{ include "solarbank-bot.clientID" . | quote }}
+            {{- if .Values.mqtt.username }}
+            - name: MQTT_USERNAME
+              value: {{ .Values.mqtt.username | quote }}
+            {{- end }}
+            {{- if .Values.mqtt.existingSecret }}
+            - name: MQTT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.mqtt.existingSecret | quote }}
+                  key: MQTT_PASSWORD
+            {{- end }}
+            - name: HA_DISCOVERY
+              value: {{ .Values.homeAssistant.discovery | quote }}
+            - name: HA_DISCOVERY_PREFIX
+              value: {{ .Values.homeAssistant.discoveryPrefix | quote }}
+            - name: ENTITY_ID_MODE
+              value: {{ .Values.homeAssistant.entityIdMode | quote }}
+            - name: FAST_POLL_INTERVAL
+              value: {{ .Values.polling.fastInterval | quote }}
+            - name: SLOW_POLL_INTERVAL
+              value: {{ .Values.polling.slowInterval | quote }}
+            - name: READ_AFTER_WRITE_DELAY
+              value: {{ .Values.polling.readAfterWriteDelay | quote }}
+            - name: AUTH_BACKOFF_INITIAL
+              value: {{ .Values.polling.authBackoffInitial | quote }}
+            - name: AUTH_BACKOFF_MAX
+              value: {{ .Values.polling.authBackoffMax | quote }}
+            - name: WRITE_COOLDOWN
+              value: {{ .Values.guard.cooldown | quote }}
+            - name: MAX_WRITES_24H
+              value: {{ .Values.guard.maxWrites24h | quote }}
+            - name: HEALTH_ADDR
+              value: {{ printf ":%v" .Values.health.port | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.logging.level | quote }}
+            - name: LOG_FORMAT
+              value: {{ .Values.logging.format | quote }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 30
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
