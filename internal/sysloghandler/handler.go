@@ -107,12 +107,17 @@ type writerState struct {
 	errCnt  atomic.Uint64
 }
 
+type scopedAttr struct {
+	groupPrefix string
+	attr        slog.Attr
+}
+
 // Handler implements slog.Handler and forwards records asynchronously over
 // RFC 5424 syslog without ever blocking callers.
 type Handler struct {
 	state  *writerState
 	level  slog.Leveler
-	attrs  []slog.Attr
+	attrs  []scopedAttr
 	groups []string
 }
 
@@ -217,10 +222,11 @@ func (h *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	if len(attrs) == 0 {
 		return h
 	}
-	next := make([]slog.Attr, 0, len(h.attrs)+len(attrs))
+	prefix := strings.Join(h.groups, ".")
+	next := make([]scopedAttr, 0, len(h.attrs)+len(attrs))
 	next = append(next, h.attrs...)
 	for _, a := range attrs {
-		next = append(next, prefixAttr(h.groups, a))
+		next = append(next, scopedAttr{groupPrefix: prefix, attr: a})
 	}
 	return &Handler{
 		state:  h.state,
@@ -286,8 +292,8 @@ func (h *Handler) formatRFC5424(r slog.Record) []byte {
 	var msg strings.Builder
 	msg.WriteString(sanitizeMessage(r.Message))
 
-	for _, a := range h.attrs {
-		appendAttr(&msg, "", a)
+	for _, sa := range h.attrs {
+		appendAttr(&msg, sa.groupPrefix, sa.attr)
 	}
 	prefix := strings.Join(h.groups, ".")
 	r.Attrs(func(a slog.Attr) bool {
@@ -295,9 +301,10 @@ func (h *Handler) formatRFC5424(r slog.Record) []byte {
 		return true
 	})
 
+	// RFC 5424 §6.2.3 limits TIME-SECFRAC to at most 6 fractional digits.
 	header := fmt.Sprintf("<%d>1 %s %s %s %s - - ",
 		pri,
-		ts.UTC().Format(time.RFC3339Nano),
+		ts.UTC().Truncate(time.Microsecond).Format("2006-01-02T15:04:05.999999Z"),
 		h.state.hostname,
 		h.state.appName,
 		h.state.pid,
@@ -418,39 +425,41 @@ func slogToSeverity(lvl slog.Level) int {
 	}
 }
 
-func prefixAttr(groups []string, a slog.Attr) slog.Attr {
-	if len(groups) == 0 || a.Key == "" {
-		return a
-	}
-	a.Key = strings.Join(groups, ".") + "." + a.Key
-	return a
-}
-
 func appendAttr(b *strings.Builder, groupPrefix string, a slog.Attr) {
 	a.Value = a.Value.Resolve()
 	if a.Equal(slog.Attr{}) {
 		return
 	}
-	key := a.Key
-	if groupPrefix != "" {
-		if key == "" {
-			key = groupPrefix
-		} else {
-			key = groupPrefix + "." + key
-		}
-	}
 	if a.Value.Kind() == slog.KindGroup {
+		nextPrefix := groupPrefix
+		if cleanGroup := sanitizeToken(a.Key, 128); cleanGroup != "" {
+			if nextPrefix == "" {
+				nextPrefix = cleanGroup
+			} else {
+				nextPrefix = nextPrefix + "." + cleanGroup
+			}
+		}
 		for _, sub := range a.Value.Group() {
-			appendAttr(b, key, sub)
+			appendAttr(b, nextPrefix, sub)
 		}
 		return
+	}
+	cleanAttrKey := sanitizeToken(a.Key, 128)
+	if cleanAttrKey == "" {
+		return
+	}
+	key := cleanAttrKey
+	if groupPrefix != "" {
+		if cleanGroup := sanitizeToken(groupPrefix, 128); cleanGroup != "" {
+			key = sanitizeToken(cleanGroup+"."+cleanAttrKey, 128)
+		}
 	}
 	if key == "" {
 		return
 	}
 	val := sanitizeMessage(a.Value.String())
 	b.WriteByte(' ')
-	b.WriteString(sanitizeToken(key, 128))
+	b.WriteString(key)
 	b.WriteByte('=')
 	if needsQuoting(val) {
 		b.WriteString(strconv.Quote(val))
@@ -530,7 +539,7 @@ func isTCPClosed(conn net.Conn) bool {
 		n, rErr := syscall.Read(int(fd), buf[:])
 		if n == 0 && rErr == nil {
 			closed = true
-		} else if rErr != nil && !errors.Is(rErr, syscall.EAGAIN) && !errors.Is(rErr, syscall.EWOULDBLOCK) {
+		} else if rErr != nil && !errors.Is(rErr, syscall.EAGAIN) && !errors.Is(rErr, syscall.EWOULDBLOCK) && !errors.Is(rErr, syscall.EINTR) {
 			closed = true
 		}
 		return true

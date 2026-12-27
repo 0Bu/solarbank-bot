@@ -110,8 +110,8 @@ func TestBuildAllDropInContract(t *testing.T) {
 		"sensor.solarbank_bot_last_poll_age",
 	} {
 		tpl, _ := byEntityID[optEID].Config["value_template"].(string)
-		if !strings.Contains(tpl, "this.state") || !strings.Contains(tpl, "is not none") {
-			t.Errorf("%s value_template %q must guard missing/null keys with this.state", optEID, tpl)
+		if !strings.Contains(tpl, "is not none") || strings.Contains(tpl, "this.state") {
+			t.Errorf("%s value_template %q must guard missing/null keys and return empty string (never this.state)", optEID, tpl)
 		}
 	}
 }

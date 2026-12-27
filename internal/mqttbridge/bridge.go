@@ -41,6 +41,7 @@ type Bridge struct {
 	handlers  Handlers
 	logger    *slog.Logger
 
+	pubMu         sync.Mutex // serializes broker publishes so republishCached never overwrites newer state
 	mu            sync.RWMutex
 	discoveryMsgs []discovery.Message
 	lastTelemetry *solix.Telemetry
@@ -230,6 +231,9 @@ func (b *Bridge) CloseGraceful() {
 // PublishDiscovery publishes all HA MQTT Discovery configs as retained messages
 // and caches them for reconnect / HA birth republishing.
 func (b *Bridge) PublishDiscovery(msgs []discovery.Message) error {
+	b.pubMu.Lock()
+	defer b.pubMu.Unlock()
+
 	b.mu.Lock()
 	b.discoveryMsgs = append([]discovery.Message(nil), msgs...)
 	b.mu.Unlock()
@@ -245,6 +249,9 @@ func (b *Bridge) PublishDiscovery(msgs []discovery.Message) error {
 // PublishTelemetry publishes retained JSON telemetry plus dedicated retained
 // state topics for usage_mode, deterministic integer state_of_charge, and soc_min.
 func (b *Bridge) PublishTelemetry(t solix.Telemetry) error {
+	b.pubMu.Lock()
+	defer b.pubMu.Unlock()
+
 	cp := cloneTelemetry(t)
 	b.mu.Lock()
 	b.lastTelemetry = &cp
@@ -291,6 +298,9 @@ func (b *Bridge) PublishUsageMode(mode string) error {
 	if mode == "" {
 		return nil
 	}
+	b.pubMu.Lock()
+	defer b.pubMu.Unlock()
+
 	b.mu.Lock()
 	b.lastUsageMode = mode
 	if b.lastTelemetry != nil {
@@ -309,6 +319,9 @@ func (b *Bridge) PublishUsageMode(mode string) error {
 // PublishSOCMin publishes a retained plain integer soc_min string and updates
 // the reconnect/HA-birth cache.
 func (b *Bridge) PublishSOCMin(socMin int) error {
+	b.pubMu.Lock()
+	defer b.pubMu.Unlock()
+
 	v := socMin
 	b.mu.Lock()
 	b.lastSOCMin = &v
@@ -324,6 +337,9 @@ func (b *Bridge) PublishSOCMin(socMin int) error {
 
 // PublishDiagnostics publishes retained JSON diagnostics.
 func (b *Bridge) PublishDiagnostics(d solix.Diagnostics) error {
+	b.pubMu.Lock()
+	defer b.pubMu.Unlock()
+
 	cp := cloneDiagnostics(d)
 	b.mu.Lock()
 	b.lastDiag = &cp
@@ -341,6 +357,9 @@ func (b *Bridge) publishDiagnosticsPayload(d solix.Diagnostics) error {
 }
 
 func (b *Bridge) republishCached() {
+	b.pubMu.Lock()
+	defer b.pubMu.Unlock()
+
 	b.mu.RLock()
 	msgs := append([]discovery.Message(nil), b.discoveryMsgs...)
 	var telCopy *solix.Telemetry

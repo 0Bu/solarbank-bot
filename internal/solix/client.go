@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -479,7 +480,11 @@ func (c *Client) doJSON(ctx context.Context, path string, payload any, authentic
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet := strings.TrimSpace(string(respBody))
 		if len(snippet) > 256 {
-			snippet = snippet[:256] + "..."
+			cut := 256
+			for cut > 0 && !utf8.RuneStart(snippet[cut]) {
+				cut--
+			}
+			snippet = snippet[:cut] + "..."
 		}
 		return resp.StatusCode, fmt.Errorf("http %d on %s: %s", resp.StatusCode, path, snippet)
 	}

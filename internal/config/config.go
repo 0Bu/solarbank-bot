@@ -446,11 +446,14 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("write_cooldown", c.WriteCooldown),
 		slog.Int("max_writes_24h", c.MaxWrites24h),
 		slog.String("health_addr", c.HealthAddr),
+		slog.String("log_level", levelToString(c.LogLevel)),
+		slog.String("log_format", c.LogFormat),
 		slog.String("syslog_addr", c.SyslogAddr),
 		slog.String("syslog_protocol", c.SyslogProtocol),
 		slog.String("syslog_facility", c.SyslogFacility),
 		slog.String("syslog_app_name", c.SyslogAppName),
 		slog.String("syslog_hostname", c.SyslogHostname),
+		slog.String("syslog_level", levelToString(c.EffectiveSyslogLevel())),
 	)
 }
 

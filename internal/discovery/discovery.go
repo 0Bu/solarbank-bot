@@ -540,7 +540,10 @@ func BuildAll(prefix string, topics Topics, dev Device) ([]Message, error) {
 }
 
 func optionalFieldTemplate(field string) string {
-	return fmt.Sprintf("{%% if value_json is defined and '%s' in value_json and value_json.%s is not none %%}{{ value_json.%s }}{%% else %%}{{ this.state }}{%% endif %%}", field, field, field)
+	// Return empty string when the optional field is omitted or null: HA's
+	// MqttSensor ignores empty payloads on numeric sensors (preserving any
+	// existing state without throwing ValueError when initial state is unknown).
+	return fmt.Sprintf("{%% if value_json is defined and '%s' in value_json and value_json.%s is not none %%}{{ value_json.%s }}{%% endif %%}", field, field, field)
 }
 
 func sanitize(s string) string {

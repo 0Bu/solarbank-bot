@@ -67,6 +67,7 @@ helm-lint:
 	@! helm template solarbank-bot chart --set solix.existingSecret=solarbank-bot >/dev/null 2>&1 || (echo "ERROR: missing mqtt.host must fail" && exit 1)
 	@! helm template solarbank-bot chart --set solix.existingSecret=solarbank-bot --set mqtt.host=mosquitto.default.svc.cluster.local --set replicaCount=2 >/dev/null 2>&1 || (echo "ERROR: replicaCount=2 must fail" && exit 1)
 	@! helm template solarbank-bot chart --set solix.existingSecret=solarbank-bot --set mqtt.host=mosquitto.default.svc.cluster.local --set logging.syslog.enabled=true >/dev/null 2>&1 || (echo "ERROR: syslog enabled without address must fail" && exit 1)
+	@! helm template solarbank-bot chart --set solix.existingSecret=solarbank-bot --set mqtt.host=mosquitto.default.svc.cluster.local --set logging.syslog.enabled=true --set 'logging.syslog.address=   ' >/dev/null 2>&1 || (echo "ERROR: syslog enabled with whitespace address must fail" && exit 1)
 
 check: fmt-check lint test-race helm-lint
 

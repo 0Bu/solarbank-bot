@@ -113,3 +113,11 @@ jobs:
             echo "::error::chart must reject logging.syslog.enabled without address"
             exit 1
           fi
+          if helm template solarbank-bot chart \
+               --set solix.existingSecret=solarbank-bot \
+               --set mqtt.host=mosquitto.default.svc.cluster.local \
+               --set logging.syslog.enabled=true \
+               --set 'logging.syslog.address=   ' >/dev/null 2>&1; then
+            echo "::error::chart must reject logging.syslog.enabled with whitespace address"
+            exit 1
+          fi

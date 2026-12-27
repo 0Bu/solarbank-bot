@@ -434,7 +434,7 @@ func (r *Runner) HandleUsageModeCommand(ctx context.Context, rawMode string) {
 	if r.cfg.ReadAfterWriteDelay > 0 {
 		if err := r.sleep(ctx, r.cfg.ReadAfterWriteDelay); err != nil {
 			r.lastSchedAt = time.Time{}
-			r.guard.RecordWrites(executed, "ok:"+target.String())
+			r.guard.RecordWrites(executed, "ok_unverified:"+target.String())
 			return
 		}
 	}

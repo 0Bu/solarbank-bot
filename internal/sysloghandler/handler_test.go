@@ -75,8 +75,9 @@ func TestSyslogUDPFormattingLevelsGroupsAndRedaction(t *testing.T) {
 	}
 
 	// RFC 5424: <PRI>1 TIMESTAMP HOSTNAME APP-NAME PROCID - - MSG
+	// RFC 5424 §6.2.3 requires TIME-SECFRAC to have at most 6 fractional digits.
 	// daemon = 3 -> info PRI = 3*8+6 = 30, warn PRI = 3*8+4 = 28, error PRI = 3*8+3 = 27.
-	rfc5424Re := regexp.MustCompile(`^<(\d+)>1 \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z solarbank-bot solarbank-bot \d+ - - (.+)$`)
+	rfc5424Re := regexp.MustCompile(`^<(\d+)>1 \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z solarbank-bot solarbank-bot \d+ - - (.+)$`)
 
 	wantPRIs := []string{"30", "28", "27"}
 	for i, line := range lines {
@@ -239,4 +240,53 @@ func TestSyslogValidationAndConcurrentClose(t *testing.T) {
 	time.Sleep(5 * time.Millisecond)
 	_ = h.Close()
 	wg.Wait()
+}
+
+type inlineGroupValuer struct{}
+
+func (inlineGroupValuer) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("nested", "ok"))
+}
+
+func TestSyslogFormatRFC5424EdgeCases(t *testing.T) {
+	h := &Handler{
+		state: &writerState{
+			protocol: "udp",
+			facility: 3,
+			appName:  "solarbank-bot",
+			hostname: "solarbank-bot",
+			pid:      "42",
+		},
+		level: slog.LevelInfo,
+	}
+
+	// Verify WithGroup preserves prefix for inline groups and group LogValuers,
+	// ignores empty-key scalar attrs (without hijacking the group name),
+	// ignores non-ASCII/whitespace-only keys, and truncates sub-microsecond timestamps.
+	derived := h.WithGroup("req").WithAttrs([]slog.Attr{
+		slog.Group("", slog.String("id", "99")),
+		slog.Any("", inlineGroupValuer{}),
+		slog.String("", "orphan-ignored"),
+		slog.String("   ", "blank-key-ignored"),
+		slog.String("äöü", "nonascii-key-ignored"),
+	}).(*Handler)
+
+	ts := time.Date(2026, 12, 27, 0, 19, 8, 165728645, time.UTC)
+	rec := slog.NewRecord(ts, slog.LevelInfo, "edge test", 0)
+	rec.AddAttrs(slog.String("", "rec-orphan"), slog.String("ok", "yes"))
+
+	got := string(derived.formatRFC5424(rec))
+	if !strings.HasPrefix(got, "<30>1 2026-12-27T00:19:08.165728Z solarbank-bot solarbank-bot 42 - - ") {
+		t.Fatalf("timestamp/header violated RFC 5424 microsecond limit: %q", got)
+	}
+	for _, want := range []string{"req.id=99", "req.nested=ok", "req.ok=yes"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("frame missing %q: %q", want, got)
+		}
+	}
+	for _, forbidden := range []string{"orphan-ignored", "rec-orphan", "blank-key-ignored", "nonascii-key-ignored", "req=orphan", " ="} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("frame must not contain %q: %q", forbidden, got)
+		}
+	}
 }

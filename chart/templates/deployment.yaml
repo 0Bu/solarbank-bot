@@ -10,7 +10,7 @@
 {{- if and (not $hasExisting) (not $hasInline) -}}
 {{- fail "supply Anker SOLIX credentials via solix.existingSecret (recommended) or solix.email+solix.password" -}}
 {{- end -}}
-{{- if and .Values.logging.syslog.enabled (empty .Values.logging.syslog.address) -}}
+{{- if and .Values.logging.syslog.enabled (empty (trim .Values.logging.syslog.address)) -}}
 {{- fail "logging.syslog.address is required when logging.syslog.enabled is true (e.g. victoria-logs-vector.default.svc.cluster.local:514)" -}}
 {{- end -}}
 {{- if not (has (toString .Values.replicaCount) (list "0" "1")) -}}

@@ -2,6 +2,7 @@ package mqttbridge
 
 import (
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -262,5 +263,53 @@ func TestBridgeRepublishMergesCachedUsageModeAndSOCMin(t *testing.T) {
 	}
 	if !sawUsage || !sawSOCMin {
 		t.Fatalf("expected reconnect to merge cached usage_mode & soc_min into telemetry republish, sawUsage=%v sawSOCMin=%v", sawUsage, sawSOCMin)
+	}
+}
+
+func TestBridgeConcurrentPublishAndRepublishNeverStale(t *testing.T) {
+	ft := newFakeTransport()
+	topics := discovery.NewTopics("solarbank-bot")
+	b := New(ft, topics, "homeassistant", Handlers{}, nil)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 1; i <= 50; i++ {
+			_ = b.PublishTelemetry(solix.Telemetry{
+				ReadAt:        "2026-12-27T00:00:00Z",
+				SiteID:        "site-1",
+				DeviceSN:      "SN1",
+				Model:         "A17C5",
+				StateOfCharge: i,
+				Mode:          solix.ModeBypass,
+			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 25 {
+			b.republishCached()
+		}
+	}()
+	wg.Wait()
+
+	// After both goroutines finish, the last published SOC on the broker MUST be monotonically non-decreasing and end at 50.
+	prevSOC := 0
+	for _, m := range ft.messages() {
+		if m.Topic != topics.SOC {
+			continue
+		}
+		v, err := strconv.Atoi(m.Payload)
+		if err != nil {
+			t.Fatalf("invalid SOC payload %q: %v", m.Payload, err)
+		}
+		if v < prevSOC {
+			t.Fatalf("stale SOC %d published after newer SOC %d", v, prevSOC)
+		}
+		prevSOC = v
+	}
+	if prevSOC != 50 {
+		t.Errorf("final broker SOC = %d, want 50", prevSOC)
 	}
 }
