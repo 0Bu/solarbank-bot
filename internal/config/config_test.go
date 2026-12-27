@@ -164,3 +164,57 @@ func TestConfigLogValueRedactsSecrets(t *testing.T) {
 		t.Errorf("expected redacted email in log output, got: %s", out)
 	}
 }
+
+func TestSyslogConfigLoadAndValidation(t *testing.T) {
+	baseEnv := map[string]string{
+		"SOLIX_EMAIL":     "bot@example.com",
+		"SOLIX_PASSWORD":  "pw",
+		"MQTT_HOST":       "localhost",
+		"SYSLOG_ADDR":     "victoria-logs-vector.default.svc.cluster.local:514",
+		"SYSLOG_PROTOCOL": "TCP",
+		"SYSLOG_FACILITY": "local0",
+		"SYSLOG_APP_NAME": "solarbank-bot",
+		"SYSLOG_HOSTNAME": "solarbank-bot",
+		"SYSLOG_LEVEL":    "warn",
+	}
+	cfg, err := Load(nil, func(k string) string { return baseEnv[k] })
+	if err != nil {
+		t.Fatalf("Load valid syslog config: %v", err)
+	}
+	if cfg.SyslogProtocol != "tcp" || cfg.SyslogFacility != "local0" || cfg.EffectiveSyslogLevel() != slog.LevelWarn {
+		t.Fatalf("unexpected syslog config: %+v", cfg)
+	}
+
+	// Unset SYSLOG_LEVEL inherits LOG_LEVEL.
+	delete(baseEnv, "SYSLOG_LEVEL")
+	baseEnv["LOG_LEVEL"] = "debug"
+	cfg, err = Load(nil, func(k string) string { return baseEnv[k] })
+	if err != nil {
+		t.Fatalf("Load inherited syslog level: %v", err)
+	}
+	if cfg.EffectiveSyslogLevel() != slog.LevelDebug {
+		t.Errorf("EffectiveSyslogLevel() = %v, want debug", cfg.EffectiveSyslogLevel())
+	}
+
+	// Invalid syslog address / protocol / facility must fail validation.
+	for _, tc := range []struct {
+		key, val, want string
+	}{
+		{"SYSLOG_ADDR", "no-port", "SYSLOG_ADDR"},
+		{"SYSLOG_ADDR", "host:70000", "SYSLOG_ADDR"},
+		{"SYSLOG_PROTOCOL", "sctp", "SYSLOG_PROTOCOL"},
+		{"SYSLOG_FACILITY", "invalid", "SYSLOG_FACILITY"},
+		{"SYSLOG_LEVEL", "verbose", "SYSLOG_LEVEL"},
+	} {
+		env := map[string]string{
+			"SOLIX_EMAIL":    "bot@example.com",
+			"SOLIX_PASSWORD": "pw",
+			"MQTT_HOST":      "localhost",
+			tc.key:           tc.val,
+		}
+		_, err := Load(nil, func(k string) string { return env[k] })
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("Load(%s=%s) err = %v, want containing %q", tc.key, tc.val, err, tc.want)
+		}
+	}
+}

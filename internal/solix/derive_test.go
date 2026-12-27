@@ -160,9 +160,10 @@ func TestDeriveBatteryPowerEdgeCases(t *testing.T) {
 		{"idle zero", 0, 0, 0, 0, 0, 0, 0, 0},
 		{"calc charge only", 500, 0, 200, 0, 0, 300, 300, 0},
 		{"calc discharge only", 100, 0, 450, 0, 0, -350, 0, 350},
-		{"prefer bat_charge over calc", 500, 0, 200, 280, 0, 280, 300, 0},
+		{"prefer bat_charge over calc", 500, 0, 200, 280, 0, 280, 280, 0},
 		{"prefer bat_discharge over calc", 0, 0, 400, 0, 420, -420, 0, 420},
-		{"grid ac charging", 0, 800, 0, 780, 0, 780, 800, 0},
+		{"prefer bat_discharge over opposite-sign calc", 500, 0, 480, 0, 50, -50, 0, 50},
+		{"grid ac charging", 0, 800, 0, 780, 0, 780, 780, 0},
 	}
 
 	for _, tc := range tests {
@@ -171,7 +172,60 @@ func TestDeriveBatteryPowerEdgeCases(t *testing.T) {
 			if bat != tc.wantBat || chg != tc.wantCharge || disc != tc.wantDischarge {
 				t.Errorf("got (%v, %v, %v), want (%v, %v, %v)", bat, chg, disc, tc.wantBat, tc.wantCharge, tc.wantDischarge)
 			}
+			if bat != chg-disc {
+				t.Errorf("invariant violated: batteryPower(%v) != chargePower(%v) - dischargePower(%v)", bat, chg, disc)
+			}
+			if chg > 0 && disc > 0 {
+				t.Errorf("invariant violated: simultaneous charge(%v) and discharge(%v)", chg, disc)
+			}
 		})
+	}
+}
+
+func TestDeriveBatteryEnergyFallbackAndNaNSafety(t *testing.T) {
+	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+
+	// Live A17C5 get_scen_info omits battery_energy; with sub_package_num=1 -> 2688*2 = 5376 Wh; at 20% -> 1075 Wh.
+	scen := ScenInfo{
+		SiteInfo: SiteInfo{SiteID: "site-1", SiteName: "Heim"},
+		SolarbankInfo: SolarbankInfo{
+			SolarbankList: []SolarbankDevice{
+				{
+					DevicePN:      "A17C5",
+					DeviceSN:      "APCDJES0F15400540",
+					BatteryPower:  FlexFloat{Value: 20, Set: true},
+					SubPackageNum: FlexInt{Value: 1, Set: true},
+				},
+			},
+		},
+	}
+	tel, err := DeriveTelemetry(scen, "", nil, nil, now)
+	if err != nil {
+		t.Fatalf("DeriveTelemetry: %v", err)
+	}
+	if tel.BatteryEnergy == nil || *tel.BatteryEnergy != 1075 {
+		t.Fatalf("BatteryEnergy = %v, want 1075 Wh", tel.BatteryEnergy)
+	}
+
+	// Explicit battery_capacity takes precedence over model nominal capacity.
+	scen.SolarbankInfo.SolarbankList[0].BatteryCapacity = FlexFloat{Value: 5242, Set: true}
+	tel, err = DeriveTelemetry(scen, "", nil, nil, now)
+	if err != nil {
+		t.Fatalf("DeriveTelemetry with battery_capacity: %v", err)
+	}
+	if tel.BatteryEnergy == nil || *tel.BatteryEnergy != 1048 {
+		t.Fatalf("BatteryEnergy = %v, want 1048 Wh", tel.BatteryEnergy)
+	}
+
+	// FlexFloat rejects NaN/Inf safely as unset so json.Marshal never fails.
+	for _, raw := range []string{`"NaN"`, `"Inf"`, `"-Infinity"`} {
+		var f FlexFloat
+		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+			t.Fatalf("FlexFloat unmarshal %s returned unexpected error: %v", raw, err)
+		}
+		if f.Set || f.Value != 0 {
+			t.Errorf("FlexFloat(%s) = {Value:%v Set:%v}, want unset 0", raw, f.Value, f.Set)
+		}
 	}
 }
 

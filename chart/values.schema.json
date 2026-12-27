@@ -90,7 +90,20 @@
       "additionalProperties": false,
       "properties": {
         "level": { "type": "string", "enum": ["debug", "info", "warn", "error"] },
-        "format": { "type": "string", "enum": ["json", "text"] }
+        "format": { "type": "string", "enum": ["json", "text"] },
+        "syslog": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "address": { "type": "string" },
+            "protocol": { "type": "string", "enum": ["udp", "tcp"] },
+            "facility": { "type": "string", "enum": ["user", "daemon", "local0", "local1", "local2", "local3", "local4", "local5", "local6", "local7"] },
+            "appName": { "type": "string", "minLength": 1 },
+            "hostname": { "type": "string" },
+            "level": { "type": "string", "enum": ["", "debug", "info", "warn", "error"] }
+          }
+        }
       }
     },
     "resources": { "type": "object" },

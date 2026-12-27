@@ -169,6 +169,11 @@ func (f *FlexFloat) UnmarshalJSON(data []byte) error {
 		if err != nil {
 			return fmt.Errorf("parse FlexFloat %q: %w", s, err)
 		}
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			f.Value = 0
+			f.Set = false
+			return nil
+		}
 		f.Value = v
 		f.Set = true
 		return nil
@@ -176,6 +181,11 @@ func (f *FlexFloat) UnmarshalJSON(data []byte) error {
 	var v float64
 	if err := json.Unmarshal(trimmed, &v); err != nil {
 		return err
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		f.Value = 0
+		f.Set = false
+		return nil
 	}
 	f.Value = v
 	f.Set = true
@@ -239,6 +249,11 @@ func (i *FlexInt64) UnmarshalJSON(data []byte) error {
 		if err != nil {
 			return fmt.Errorf("parse FlexInt64 %q: %w", s, err)
 		}
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			i.Value = 0
+			i.Set = false
+			return nil
+		}
 		i.Value = int64(math.Round(f))
 		i.Set = true
 		return nil
@@ -251,6 +266,11 @@ func (i *FlexInt64) UnmarshalJSON(data []byte) error {
 	var f float64
 	if err := json.Unmarshal(trimmed, &f); err != nil {
 		return err
+	}
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		i.Value = 0
+		i.Set = false
+		return nil
 	}
 	i.Value = int64(math.Round(f))
 	i.Set = true
@@ -360,6 +380,7 @@ type SolarbankDevice struct {
 	BatChargePower    FlexFloat  `json:"bat_charge_power"`
 	BatDischargePower FlexFloat  `json:"bat_discharge_power"`
 	BatteryEnergy     FlexFloat  `json:"battery_energy"`
+	BatteryCapacity   FlexFloat  `json:"battery_capacity"`
 	ChargingStatus    FlexString `json:"charging_status"`
 	Status            FlexString `json:"status"`
 	ErrCode           FlexInt    `json:"err_code"`

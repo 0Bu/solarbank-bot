@@ -422,3 +422,72 @@ func TestFlexFloatAndFlexInt64Sentinels(t *testing.T) {
 		t.Errorf("Ts = (%+v, %+v), want 1781523000123", doc.TsMs, doc.TsNum)
 	}
 }
+
+func TestClientInvalidatesTokenAfterRetryExhaustedAndTruncatesErrors(t *testing.T) {
+	t.Run("invalidates token after persistent 401", func(t *testing.T) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case PathLogin:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"user_id":          "u1",
+						"auth_token":       "bad-tok",
+						"token_expires_at": time.Now().Add(time.Hour).UnixMilli(),
+					},
+				})
+			case PathGetSiteList:
+				w.WriteHeader(http.StatusUnauthorized)
+			}
+		})
+		client := NewClient(ClientOptions{
+			Email:      "bot@example.com",
+			Password:   "pw",
+			Country:    "DE",
+			BaseURL:    "https://mock.anker.local",
+			HTTPClient: newTestHTTPClient(handler),
+		})
+		_, err := client.GetSiteList(context.Background())
+		var authErr *AuthError
+		if !errors.As(err, &authErr) {
+			t.Fatalf("expected AuthError, got %v", err)
+		}
+		if client.HasValidToken() {
+			t.Error("expected token to be invalidated after final auth retry failure")
+		}
+	})
+
+	t.Run("truncates oversized HTTP error body", func(t *testing.T) {
+		hugeBody := strings.Repeat("x", 2048)
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case PathLogin:
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0,
+					"data": map[string]any{
+						"user_id":          "u1",
+						"auth_token":       "ok-tok",
+						"token_expires_at": time.Now().Add(time.Hour).UnixMilli(),
+					},
+				})
+			case PathGetSiteList:
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(hugeBody))
+			}
+		})
+		client := NewClient(ClientOptions{
+			Email:      "bot@example.com",
+			Password:   "pw",
+			Country:    "DE",
+			BaseURL:    "https://mock.anker.local",
+			HTTPClient: newTestHTTPClient(handler),
+		})
+		_, err := client.GetSiteList(context.Background())
+		if err == nil {
+			t.Fatal("expected HTTP 502 error")
+		}
+		if len(err.Error()) > 400 || !strings.HasSuffix(err.Error(), "...") {
+			t.Errorf("expected truncated error body, got len=%d: %q", len(err.Error()), err.Error())
+		}
+	})
+}

@@ -73,6 +73,7 @@ type Runner struct {
 
 	// Event-loop-owned runtime state (accessed only on Run goroutine or during tests).
 	siteID             string
+	siteName           string
 	discoveryPublished bool
 	cloudConnected     bool
 	lastPollAt         time.Time
@@ -178,6 +179,9 @@ func (r *Runner) EnqueueSOCMinCommand(value string) {
 // until ctx is cancelled.
 func (r *Runner) Run(ctx context.Context) error {
 	r.PollSlow(ctx)
+	if ctx.Err() != nil {
+		return nil
+	}
 	r.PollFast(ctx)
 
 	fastTicker := time.NewTicker(r.cfg.FastPollInterval)
@@ -223,6 +227,9 @@ func (r *Runner) PollFast(ctx context.Context) {
 	}
 	if scen.SiteInfo.SiteID == "" {
 		scen.SiteInfo.SiteID = r.siteID
+	}
+	if scen.SiteInfo.SiteName == "" && r.siteName != "" {
+		scen.SiteInfo.SiteName = r.siteName
 	}
 
 	r.clearAuthBackoff()
@@ -273,11 +280,15 @@ func (r *Runner) PollSlow(ctx context.Context) {
 		r.publishLatestTelemetry()
 	} else {
 		if eff := sched.EffectiveUsageMode(); eff != solix.UsageModeUnknown {
-			_ = r.pub.PublishUsageMode(eff.String())
+			if err := r.pub.PublishUsageMode(eff.String()); err != nil {
+				r.logger.Warn("failed to publish usage_mode after slow poll", "error", err)
+			}
 		}
 		if r.lastStation != nil {
 			if v, ok := r.lastStation.ResolvedSOCMin(); ok {
-				_ = r.pub.PublishSOCMin(v)
+				if err := r.pub.PublishSOCMin(v); err != nil {
+					r.logger.Warn("failed to publish soc_min after slow poll", "error", err)
+				}
 			}
 		}
 	}
@@ -339,12 +350,13 @@ func (r *Runner) HandleUsageModeCommand(ctx context.Context, rawMode string) {
 	}
 
 	current := r.lastSched.EffectiveUsageMode()
+	currentKnown := current != solix.UsageModeUnknown
 	plannedWrites := 1
 	if r.lastSched.HasActiveBackupOverlay() {
 		plannedWrites = 2
 	}
 
-	decision := r.guard.Evaluate(true, current, target, plannedWrites)
+	decision := r.guard.Evaluate(currentKnown, current, target, plannedWrites)
 	if !decision.Allowed {
 		if decision.NoOp {
 			r.logger.Info("usage_mode command is idempotent no-op", "mode", target.String(), "result", decision.Reason)
@@ -454,7 +466,9 @@ func (r *Runner) HandleUsageModeCommand(ctx context.Context, rawMode string) {
 	if r.lastScen != nil {
 		r.publishLatestTelemetry()
 	} else if confirmedMode != solix.UsageModeUnknown {
-		_ = r.pub.PublishUsageMode(confirmedMode.String())
+		if err := r.pub.PublishUsageMode(confirmedMode.String()); err != nil {
+			r.logger.Warn("failed to publish confirmed usage_mode", "error", err)
+		}
 	}
 	r.publishDiagnostics()
 }
@@ -488,7 +502,8 @@ func (r *Runner) ensureSiteID(ctx context.Context) error {
 	}
 	if len(sites) == 1 {
 		r.siteID = sites[0].SiteID
-		r.logger.Info("discovered Anker SOLIX site", "site_id", r.siteID, "site_name", sites[0].SiteName)
+		r.siteName = sites[0].SiteName
+		r.logger.Info("discovered Anker SOLIX site", "site_id", r.siteID, "site_name", r.siteName)
 		return nil
 	}
 
@@ -501,11 +516,13 @@ func (r *Runner) ensureSiteID(ctx context.Context) error {
 		for _, dev := range scen.SolarbankInfo.SolarbankList {
 			if r.cfg.SolixDeviceSN != "" && strings.EqualFold(dev.DeviceSN, r.cfg.SolixDeviceSN) {
 				r.siteID = s.SiteID
+				r.siteName = s.SiteName
 				r.logger.Info("matched site by device_sn", "site_id", r.siteID, "device_sn", dev.DeviceSN)
 				return nil
 			}
 			if r.cfg.SolixDeviceSN == "" && strings.EqualFold(dev.DevicePN, "A17C5") {
 				r.siteID = s.SiteID
+				r.siteName = s.SiteName
 				r.logger.Info("matched site by model A17C5", "site_id", r.siteID, "device_sn", dev.DeviceSN)
 				return nil
 			}

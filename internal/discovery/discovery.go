@@ -188,7 +188,7 @@ func BuildAll(prefix string, topics Topics, dev Device) ([]Message, error) {
 			dropInEntityID: "sensor.system_heim_yield_total",
 			prefixedObjID:  "solarbank_bot_yield_total",
 			stateTopic:     topics.State,
-			valueTemplate:  "{{ value_json.get('yield_total') }}",
+			valueTemplate:  optionalFieldTemplate("yield_total"),
 			deviceClass:    "energy",
 			stateClass:     "total_increasing",
 			unit:           "kWh",
@@ -360,7 +360,7 @@ func BuildAll(prefix string, topics Topics, dev Device) ([]Message, error) {
 			dropInEntityID: "sensor.solarbank_3_e2700_pro_battery_energy",
 			prefixedObjID:  "solarbank_bot_battery_energy",
 			stateTopic:     topics.State,
-			valueTemplate:  "{{ value_json.get('battery_energy') }}",
+			valueTemplate:  optionalFieldTemplate("battery_energy"),
 			deviceClass:    "energy_storage",
 			stateClass:     "measurement",
 			unit:           "Wh",
@@ -382,7 +382,7 @@ func BuildAll(prefix string, topics Topics, dev Device) ([]Message, error) {
 			dropInEntityID: "sensor.solarbank_3_e2700_pro_soc_max",
 			prefixedObjID:  "solarbank_bot_soc_max",
 			stateTopic:     topics.State,
-			valueTemplate:  "{{ value_json.get('soc_max') }}",
+			valueTemplate:  optionalFieldTemplate("soc_max"),
 			deviceClass:    "battery",
 			stateClass:     "measurement",
 			unit:           "%",
@@ -395,7 +395,7 @@ func BuildAll(prefix string, topics Topics, dev Device) ([]Message, error) {
 			dropInEntityID: "sensor.solarbank_3_e2700_pro_backup_soc",
 			prefixedObjID:  "solarbank_bot_backup_soc",
 			stateTopic:     topics.State,
-			valueTemplate:  "{{ value_json.get('backup_soc') }}",
+			valueTemplate:  optionalFieldTemplate("backup_soc"),
 			deviceClass:    "battery",
 			stateClass:     "measurement",
 			unit:           "%",
@@ -424,7 +424,7 @@ func BuildAll(prefix string, topics Topics, dev Device) ([]Message, error) {
 			dropInEntityID: "sensor.solarbank_bot_last_poll_age",
 			prefixedObjID:  "solarbank_bot_test_last_poll_age",
 			stateTopic:     topics.Diagnostics,
-			valueTemplate:  "{{ value_json.get('last_poll_age') }}",
+			valueTemplate:  optionalFieldTemplate("last_poll_age"),
 			deviceClass:    "duration",
 			stateClass:     "measurement",
 			unit:           "s",
@@ -537,6 +537,10 @@ func BuildAll(prefix string, topics Topics, dev Device) ([]Message, error) {
 		})
 	}
 	return msgs, nil
+}
+
+func optionalFieldTemplate(field string) string {
+	return fmt.Sprintf("{%% if value_json is defined and '%s' in value_json and value_json.%s is not none %%}{{ value_json.%s }}{%% else %%}{{ this.state }}{%% endif %%}", field, field, field)
 }
 
 func sanitize(s string) string {

@@ -54,10 +54,19 @@ helm-lint:
 		--set solix.email=bot@example.com \
 		--set solix.password=dummy-test-pass \
 		--set mqtt.host=mosquitto.default.svc.cluster.local >/dev/null
+	helm template solarbank-bot chart \
+		--set solix.existingSecret=solarbank-bot \
+		--set mqtt.host=mosquitto.default.svc.cluster.local \
+		--set logging.syslog.enabled=true \
+		--set logging.syslog.address=victoria-logs-vector.default.svc.cluster.local:514 \
+		--set logging.syslog.protocol=tcp \
+		--set logging.syslog.hostname=solarbank-bot >/dev/null
 	@! helm template solarbank-bot chart --set mqtt.host=mosquitto.default.svc.cluster.local >/dev/null 2>&1 || (echo "ERROR: missing credentials must fail" && exit 1)
 	@! helm template solarbank-bot chart --set solix.existingSecret=solarbank-bot --set solix.email=bot@example.com --set solix.password=dummy --set mqtt.host=mosquitto.default.svc.cluster.local >/dev/null 2>&1 || (echo "ERROR: conflicting credentials must fail" && exit 1)
+	@! helm template solarbank-bot chart --set solix.existingSecret=solarbank-bot --set solix.email=bot@example.com --set mqtt.host=mosquitto.default.svc.cluster.local >/dev/null 2>&1 || (echo "ERROR: partial inline + existingSecret must fail" && exit 1)
 	@! helm template solarbank-bot chart --set solix.existingSecret=solarbank-bot >/dev/null 2>&1 || (echo "ERROR: missing mqtt.host must fail" && exit 1)
 	@! helm template solarbank-bot chart --set solix.existingSecret=solarbank-bot --set mqtt.host=mosquitto.default.svc.cluster.local --set replicaCount=2 >/dev/null 2>&1 || (echo "ERROR: replicaCount=2 must fail" && exit 1)
+	@! helm template solarbank-bot chart --set solix.existingSecret=solarbank-bot --set mqtt.host=mosquitto.default.svc.cluster.local --set logging.syslog.enabled=true >/dev/null 2>&1 || (echo "ERROR: syslog enabled without address must fail" && exit 1)
 
 check: fmt-check lint test-race helm-lint
 

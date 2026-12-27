@@ -109,6 +109,9 @@ func DeriveTelemetry(scen ScenInfo, preferredSN string, sched *ScheduleParam, st
 	} else if info.BatteryEnergy.Set {
 		v := cleanZero(round2(info.BatteryEnergy.Value))
 		t.BatteryEnergy = &v
+	} else if capWh := deriveBatteryCapacityWh(dev, model); capWh > 0 {
+		v := cleanZero(math.Round(capWh * float64(soc) / 100.0))
+		t.BatteryEnergy = &v
 	}
 
 	if sched != nil {
@@ -140,22 +143,22 @@ func DeriveTelemetry(scen ScenInfo, preferredSN string, sched *ScheduleParam, st
 }
 
 // DeriveBatteryPower computes signed battery power, positive charge power, and
-// positive discharge power per solixapi/poller.py:380-425.
+// positive discharge power per solixapi/poller.py:418-436.
 // Raw solarbank_list[0].charging_power is intentionally excluded.
+// Invariant: batteryPower == chargePower - dischargePower and at most one of
+// chargePower / dischargePower is non-zero.
 func DeriveBatteryPower(powerIn, gridIn, powerOut, batChargePower, batDischargePower float64) (batteryPower, chargePower, dischargePower float64) {
-	chargeCalc := powerIn + gridIn - powerOut
-
-	chargePower = math.Max(batChargePower, math.Max(0, chargeCalc))
-	dischargePower = math.Max(batDischargePower, math.Max(0, -chargeCalc))
-
 	switch {
 	case batChargePower > 0 && batDischargePower == 0:
 		batteryPower = batChargePower
 	case batDischargePower > 0 && batChargePower == 0:
 		batteryPower = -batDischargePower
 	default:
-		batteryPower = chargeCalc
+		batteryPower = powerIn + gridIn - powerOut
 	}
+
+	chargePower = math.Max(0, batteryPower)
+	dischargePower = math.Max(0, -batteryPower)
 
 	return cleanZero(batteryPower), cleanZero(chargePower), cleanZero(dischargePower)
 }
@@ -358,6 +361,28 @@ func deriveACHomePower(scen ScenInfo, info SolarbankInfo) float64 {
 
 func round2(v float64) float64 {
 	return math.Round(v*100) / 100
+}
+
+func deriveBatteryCapacityWh(dev SolarbankDevice, model string) float64 {
+	if dev.BatteryCapacity.Set && dev.BatteryCapacity.Value > 0 {
+		return dev.BatteryCapacity.Value
+	}
+	var unitWh float64
+	switch strings.ToUpper(strings.TrimSpace(model)) {
+	case "A17C5":
+		unitWh = 2688
+	case "A17C0", "A17C1", "A17C2", "A17C3":
+		unitWh = 1600
+	case "AE103":
+		unitWh = 5024
+	default:
+		return 0
+	}
+	sub := dev.SubPackageNum.Value
+	if sub < 0 {
+		sub = 0
+	}
+	return unitWh * float64(1+sub)
 }
 
 func cleanZero(v float64) float64 {

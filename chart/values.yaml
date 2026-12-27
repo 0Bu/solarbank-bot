@@ -53,6 +53,14 @@ health:
 logging:
   level: "info"
   format: "json"
+  syslog:
+    enabled: false
+    address: ""
+    protocol: "udp"
+    facility: "daemon"
+    appName: "solarbank-bot"
+    hostname: ""
+    level: ""
 
 resources:
   requests:

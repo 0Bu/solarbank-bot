@@ -478,3 +478,38 @@ func TestRunnerPartialTwoStepWriteFailureAndConfirmAuthBackoff(t *testing.T) {
 		t.Errorf("LastWriteResult = %q, want ok_unverified:manual", pub.diags[len(pub.diags)-1].LastWriteResult)
 	}
 }
+
+func TestRunnerRejectsUnknownCurrentModeAndPreservesSiteName(t *testing.T) {
+	api, pub, cfg := newTestFixture()
+	// Simulate real Anker Cloud response omitting site_info.site_name in get_scen_info.
+	api.scen.SiteInfo.SiteName = ""
+	// Simulate empty/corrupt param_type=6 returning mode_type=0 (UsageModeUnknown).
+	api.sched = solix.ScheduleParam{ModeType: solix.UsageModeUnknown}
+
+	now := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
+	r := New(Options{
+		Config:    cfg,
+		API:       api,
+		Publisher: pub,
+		Topics:    discovery.NewTopics(cfg.MQTTTopic),
+		Guard:     guard.New(30*time.Second, 40, func() time.Time { return now }),
+		Now:       func() time.Time { return now },
+		Sleep:     func(_ context.Context, _ time.Duration) error { return nil },
+	})
+
+	ctx := context.Background()
+	r.PollSlow(ctx)
+	r.PollFast(ctx)
+
+	if len(pub.telemetries) == 0 || pub.telemetries[0].SiteName != "Heim" {
+		t.Fatalf("expected SiteName \"Heim\" inherited from GetSiteList, got %+v", pub.telemetries)
+	}
+
+	r.HandleUsageModeCommand(ctx, "manual")
+	if len(api.setCalls) != 0 {
+		t.Fatalf("expected 0 writes when current mode is unknown, got %d", len(api.setCalls))
+	}
+	if last := pub.diags[len(pub.diags)-1].LastWriteResult; last != "rejected:state_unknown" {
+		t.Errorf("LastWriteResult = %q, want rejected:state_unknown", last)
+	}
+}

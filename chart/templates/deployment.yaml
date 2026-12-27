@@ -3,11 +3,15 @@
 {{- end -}}
 {{- $hasExisting := not (empty .Values.solix.existingSecret) -}}
 {{- $hasInline := and (not (empty .Values.solix.email)) (not (empty .Values.solix.password)) -}}
-{{- if and $hasExisting $hasInline -}}
+{{- $hasAnyInline := or (not (empty .Values.solix.email)) (not (empty .Values.solix.password)) -}}
+{{- if and $hasExisting $hasAnyInline -}}
 {{- fail "supply Anker SOLIX credentials via either solix.existingSecret OR inline solix.email+solix.password, not both" -}}
 {{- end -}}
 {{- if and (not $hasExisting) (not $hasInline) -}}
 {{- fail "supply Anker SOLIX credentials via solix.existingSecret (recommended) or solix.email+solix.password" -}}
+{{- end -}}
+{{- if and .Values.logging.syslog.enabled (empty .Values.logging.syslog.address) -}}
+{{- fail "logging.syslog.address is required when logging.syslog.enabled is true (e.g. victoria-logs-vector.default.svc.cluster.local:514)" -}}
 {{- end -}}
 {{- if not (has (toString .Values.replicaCount) (list "0" "1")) -}}
 {{- fail "replicaCount must be 0 or 1; concurrent pods would cause Anker Cloud session kickouts" -}}
@@ -124,6 +128,24 @@ spec:
               value: {{ .Values.logging.level | quote }}
             - name: LOG_FORMAT
               value: {{ .Values.logging.format | quote }}
+            {{- if .Values.logging.syslog.enabled }}
+            - name: SYSLOG_ADDR
+              value: {{ .Values.logging.syslog.address | quote }}
+            - name: SYSLOG_PROTOCOL
+              value: {{ .Values.logging.syslog.protocol | quote }}
+            - name: SYSLOG_FACILITY
+              value: {{ .Values.logging.syslog.facility | quote }}
+            - name: SYSLOG_APP_NAME
+              value: {{ .Values.logging.syslog.appName | quote }}
+            {{- if .Values.logging.syslog.hostname }}
+            - name: SYSLOG_HOSTNAME
+              value: {{ .Values.logging.syslog.hostname | quote }}
+            {{- end }}
+            {{- if .Values.logging.syslog.level }}
+            - name: SYSLOG_LEVEL
+              value: {{ .Values.logging.syslog.level | quote }}
+            {{- end }}
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz

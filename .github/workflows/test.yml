@@ -65,6 +65,13 @@ jobs:
             --set solix.email=bot@example.com \
             --set solix.password=dummy-test-pass \
             --set mqtt.host=mosquitto.default.svc.cluster.local >/dev/null
+          helm template solarbank-bot chart \
+            --set solix.existingSecret=solarbank-bot \
+            --set mqtt.host=mosquitto.default.svc.cluster.local \
+            --set logging.syslog.enabled=true \
+            --set logging.syslog.address=victoria-logs-vector.default.svc.cluster.local:514 \
+            --set logging.syslog.protocol=tcp \
+            --set logging.syslog.hostname=solarbank-bot >/dev/null
       - name: negative guard checks
         run: |
           if helm template solarbank-bot chart \
@@ -81,6 +88,13 @@ jobs:
             exit 1
           fi
           if helm template solarbank-bot chart \
+               --set solix.existingSecret=solarbank-bot \
+               --set solix.email=bot@example.com \
+               --set mqtt.host=mosquitto.default.svc.cluster.local >/dev/null 2>&1; then
+            echo "::error::chart must reject partial inline credentials with existingSecret"
+            exit 1
+          fi
+          if helm template solarbank-bot chart \
                --set solix.existingSecret=solarbank-bot >/dev/null 2>&1; then
             echo "::error::chart must reject missing mqtt.host"
             exit 1
@@ -90,5 +104,12 @@ jobs:
                --set mqtt.host=mosquitto.default.svc.cluster.local \
                --set replicaCount=2 >/dev/null 2>&1; then
             echo "::error::chart must reject replicaCount > 1"
+            exit 1
+          fi
+          if helm template solarbank-bot chart \
+               --set solix.existingSecret=solarbank-bot \
+               --set mqtt.host=mosquitto.default.svc.cluster.local \
+               --set logging.syslog.enabled=true >/dev/null 2>&1; then
+            echo "::error::chart must reject logging.syslog.enabled without address"
             exit 1
           fi

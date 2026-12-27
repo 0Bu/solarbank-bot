@@ -14,7 +14,7 @@ Focused Go service replacing the Home Assistant `anker_solix` custom integration
 - **`.last_changed` Protection**:
   - Retained MQTT state topics with deterministic integer `state_of_charge` (`"100"`, never `"100.0"`).
   - No `offline` publish on graceful `SIGTERM` rollout and no `expire_after` on `usage_mode`, `state_of_charge`, or `soc_min`.
-- **Stateless & Hardened**: In-memory token cache with exponential auth/session-kickout backoff, `readOnlyRootFilesystem: true`, distroless multi-arch (`amd64`/`arm64`) image, `/healthz` + `/readyz` HTTP probes.
+- **Stateless & Hardened**: In-memory token cache with exponential auth/session-kickout backoff, `readOnlyRootFilesystem: true`, distroless multi-arch (`amd64`/`arm64`) image, `/healthz` + `/readyz` HTTP probes, and optional non-blocking RFC 5424 syslog forwarding (`SYSLOG_ADDR`, UDP/TCP) with credential redaction.
 
 ## Local Development
 

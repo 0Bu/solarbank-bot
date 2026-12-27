@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/0Bu/solarbank-bot/internal/mqttbridge"
 	"github.com/0Bu/solarbank-bot/internal/runner"
 	"github.com/0Bu/solarbank-bot/internal/solix"
+	"github.com/0Bu/solarbank-bot/internal/sysloghandler"
 )
 
 var (
@@ -46,18 +48,35 @@ func run(ctx context.Context, args []string, getenv func(string) string, logOut 
 		return err
 	}
 
-	logger := newLogger(logOut, cfg.LogLevel, cfg.LogFormat)
+	logger, closeLogger, err := buildLogger(logOut, cfg)
+	if err != nil {
+		return fmt.Errorf("configure logger: %w", err)
+	}
+	defer func() { _ = closeLogger() }()
+
 	logger.Info("starting solarbank-bot", "version", version, "commit", commit, "config", cfg)
 
 	topics := discovery.NewTopics(cfg.MQTTTopic)
 	healthStatus := health.NewStatus(5 * cfg.FastPollInterval)
 
-	healthErrCh, err := health.Start(ctx, cfg.HealthAddr, healthStatus)
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	healthErrCh, err := health.Start(runCtx, cfg.HealthAddr, healthStatus)
 	if err != nil {
 		return fmt.Errorf("start health server on %s: %w", cfg.HealthAddr, err)
 	}
 
-	var r *runner.Runner
+	var runtimeHealthErr atomic.Pointer[error]
+	go func() {
+		if hErr, ok := <-healthErrCh; ok && hErr != nil {
+			runtimeHealthErr.Store(&hErr)
+			logger.Error("health server exited unexpectedly; shutting down", "error", hErr)
+			cancelRun()
+		}
+	}()
+
+	var runnerPtr atomic.Pointer[runner.Runner]
 	apiClient := solix.NewClient(solix.ClientOptions{
 		Email:    cfg.SolixEmail,
 		Password: cfg.SolixPassword,
@@ -65,13 +84,13 @@ func run(ctx context.Context, args []string, getenv func(string) string, logOut 
 		BaseURL:  cfg.SolixAPIBaseURL,
 		Timeout:  cfg.HTTPTimeout,
 		OnRequest: func(path string) {
-			if r != nil {
-				r.RecordAPIRequest(path)
+			if cur := runnerPtr.Load(); cur != nil {
+				cur.RecordAPIRequest(path)
 			}
 		},
 	})
 
-	var bridge *mqttbridge.Bridge
+	var bridgePtr atomic.Pointer[mqttbridge.Bridge]
 	transport := mqttbridge.NewPahoTransport(mqttbridge.PahoOptions{
 		Host:              cfg.MQTTHost,
 		Port:              cfg.MQTTPort,
@@ -81,13 +100,13 @@ func run(ctx context.Context, args []string, getenv func(string) string, logOut 
 		AvailabilityTopic: topics.Availability,
 		Logger:            logger,
 		OnConnect: func() {
-			if bridge != nil {
-				bridge.OnConnected()
+			if b := bridgePtr.Load(); b != nil {
+				b.OnConnected()
 			}
 		},
 		OnConnectionLost: func(_ error) {
-			if bridge != nil {
-				bridge.OnDisconnected()
+			if b := bridgePtr.Load(); b != nil {
+				b.OnDisconnected()
 			}
 		},
 	})
@@ -96,23 +115,24 @@ func run(ctx context.Context, args []string, getenv func(string) string, logOut 
 	if cfg.HADiscovery {
 		haPrefix = cfg.HADiscoveryPrefix
 	}
-	bridge = mqttbridge.New(transport, topics, haPrefix, mqttbridge.Handlers{
+	bridge := mqttbridge.New(transport, topics, haPrefix, mqttbridge.Handlers{
 		OnUsageModeCmd: func(mode string) {
-			if r != nil {
-				r.EnqueueUsageModeCommand(mode)
+			if cur := runnerPtr.Load(); cur != nil {
+				cur.EnqueueUsageModeCommand(mode)
 			}
 		},
 		OnSOCMinCmd: func(val string) {
-			if r != nil {
-				r.EnqueueSOCMinCommand(val)
+			if cur := runnerPtr.Load(); cur != nil {
+				cur.EnqueueSOCMinCommand(val)
 			}
 		},
 		OnConnChange: func(connected bool) {
 			healthStatus.SetMQTTConnected(connected)
 		},
 	}, logger)
+	bridgePtr.Store(bridge)
 
-	r = runner.New(runner.Options{
+	r := runner.New(runner.Options{
 		Config:    cfg,
 		Version:   version,
 		API:       apiClient,
@@ -122,6 +142,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, logOut 
 		Health:    healthStatus,
 		Logger:    logger,
 	})
+	runnerPtr.Store(r)
 
 	if err := bridge.Connect(); err != nil {
 		return fmt.Errorf("connect mqtt broker %s:%d: %w", cfg.MQTTHost, cfg.MQTTPort, err)
@@ -133,21 +154,40 @@ func run(ctx context.Context, args []string, getenv func(string) string, logOut 
 		bridge.CloseGraceful()
 	}()
 
-	runErr := r.Run(ctx)
-	select {
-	case hErr := <-healthErrCh:
-		if hErr != nil && runErr == nil {
-			return fmt.Errorf("health server error: %w", hErr)
-		}
-	default:
+	runErr := r.Run(runCtx)
+	if hErrPtr := runtimeHealthErr.Load(); hErrPtr != nil && runErr == nil {
+		return fmt.Errorf("health server error: %w", *hErrPtr)
 	}
 	return runErr
 }
 
+func buildLogger(out io.Writer, cfg config.Config) (*slog.Logger, func() error, error) {
+	stdoutHandler := newStdoutHandler(out, cfg.LogLevel, cfg.LogFormat)
+	if cfg.SyslogAddr == "" {
+		return slog.New(stdoutHandler), func() error { return nil }, nil
+	}
+	sh, err := sysloghandler.New(sysloghandler.Options{
+		Address:  cfg.SyslogAddr,
+		Protocol: cfg.SyslogProtocol,
+		Facility: cfg.SyslogFacility,
+		AppName:  cfg.SyslogAppName,
+		Hostname: cfg.SyslogHostname,
+		Level:    cfg.EffectiveSyslogLevel(),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return slog.New(slog.NewMultiHandler(stdoutHandler, sh)), sh.Close, nil
+}
+
 func newLogger(out io.Writer, level slog.Level, format string) *slog.Logger {
+	return slog.New(newStdoutHandler(out, level, format))
+}
+
+func newStdoutHandler(out io.Writer, level slog.Level, format string) slog.Handler {
 	opts := &slog.HandlerOptions{Level: level}
 	if format == "text" {
-		return slog.New(slog.NewTextHandler(out, opts))
+		return slog.NewTextHandler(out, opts)
 	}
-	return slog.New(slog.NewJSONHandler(out, opts))
+	return slog.NewJSONHandler(out, opts)
 }

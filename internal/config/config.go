@@ -7,10 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/0Bu/solarbank-bot/internal/sysloghandler"
 )
 
 // EntityIDMode controls whether Home Assistant Discovery publishes exact 1:1
@@ -58,9 +61,25 @@ type Config struct {
 	MaxWrites24h  int
 
 	// Observability / health server settings.
-	HealthAddr string
-	LogLevel   slog.Level
-	LogFormat  string
+	HealthAddr     string
+	LogLevel       slog.Level
+	LogFormat      string
+	SyslogAddr     string
+	SyslogProtocol string
+	SyslogFacility string
+	SyslogAppName  string
+	SyslogHostname string
+	SyslogLevel    slog.Level
+	SyslogLevelSet bool
+}
+
+// EffectiveSyslogLevel returns the configured syslog minimum level, falling
+// back to LogLevel when SYSLOG_LEVEL / --syslog-level was not explicitly set.
+func (c Config) EffectiveSyslogLevel() slog.Level {
+	if c.SyslogLevelSet {
+		return c.SyslogLevel
+	}
+	return c.LogLevel
 }
 
 // Load parses configuration from defaults -> environment variables -> CLI flags.
@@ -77,6 +96,10 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs := flag.NewFlagSet("solarbank-bot", flag.ContinueOnError)
 	entityMode := string(cfg.EntityIDMode)
 	logLevel := levelToString(cfg.LogLevel)
+	syslogLevel := ""
+	if cfg.SyslogLevelSet {
+		syslogLevel = levelToString(cfg.SyslogLevel)
+	}
 
 	fs.StringVar(&cfg.SolixEmail, "solix-email", cfg.SolixEmail, "Anker SOLIX account email (env: SOLIX_EMAIL)")
 	fs.StringVar(&cfg.SolixPassword, "solix-password", cfg.SolixPassword, "Anker SOLIX account password (env: SOLIX_PASSWORD)")
@@ -109,6 +132,12 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&cfg.HealthAddr, "health-addr", cfg.HealthAddr, "HTTP listen address for /healthz and /readyz (env: HEALTH_ADDR)")
 	fs.StringVar(&logLevel, "log-level", logLevel, "Log level: debug, info, warn, error (env: LOG_LEVEL)")
 	fs.StringVar(&cfg.LogFormat, "log-format", cfg.LogFormat, "Log format: json or text (env: LOG_FORMAT)")
+	fs.StringVar(&cfg.SyslogAddr, "syslog-addr", cfg.SyslogAddr, "Optional RFC 5424 syslog target host:port (env: SYSLOG_ADDR)")
+	fs.StringVar(&cfg.SyslogProtocol, "syslog-protocol", cfg.SyslogProtocol, "Syslog transport protocol: udp or tcp (env: SYSLOG_PROTOCOL)")
+	fs.StringVar(&cfg.SyslogFacility, "syslog-facility", cfg.SyslogFacility, "Syslog facility: user, daemon, local0..local7 (env: SYSLOG_FACILITY)")
+	fs.StringVar(&cfg.SyslogAppName, "syslog-app-name", cfg.SyslogAppName, "Syslog RFC 5424 APP-NAME (env: SYSLOG_APP_NAME)")
+	fs.StringVar(&cfg.SyslogHostname, "syslog-hostname", cfg.SyslogHostname, "Optional syslog RFC 5424 HOSTNAME override (env: SYSLOG_HOSTNAME)")
+	fs.StringVar(&syslogLevel, "syslog-level", syslogLevel, "Optional minimum syslog log level; defaults to LOG_LEVEL (env: SYSLOG_LEVEL)")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -123,6 +152,17 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.LogLevel = lvl
+	if strings.TrimSpace(syslogLevel) != "" {
+		sLvl, err := parseLevel(syslogLevel)
+		if err != nil {
+			return Config{}, fmt.Errorf("invalid syslog level %q: %w", syslogLevel, err)
+		}
+		cfg.SyslogLevel = sLvl
+		cfg.SyslogLevelSet = true
+	} else {
+		cfg.SyslogLevel = cfg.LogLevel
+		cfg.SyslogLevelSet = false
+	}
 	cfg.normalize()
 
 	if err := cfg.Validate(); err != nil {
@@ -152,6 +192,9 @@ func Defaults() Config {
 		HealthAddr:          ":8080",
 		LogLevel:            slog.LevelInfo,
 		LogFormat:           "json",
+		SyslogProtocol:      "udp",
+		SyslogFacility:      "daemon",
+		SyslogAppName:       "solarbank-bot",
 	}
 }
 
@@ -260,6 +303,19 @@ func applyEnv(cfg *Config, getenv func(string) string) error {
 		cfg.LogLevel = lvl
 	}
 	setString("LOG_FORMAT", &cfg.LogFormat)
+	setString("SYSLOG_ADDR", &cfg.SyslogAddr)
+	setString("SYSLOG_PROTOCOL", &cfg.SyslogProtocol)
+	setString("SYSLOG_FACILITY", &cfg.SyslogFacility)
+	setString("SYSLOG_APP_NAME", &cfg.SyslogAppName)
+	setString("SYSLOG_HOSTNAME", &cfg.SyslogHostname)
+	if v := strings.TrimSpace(getenv("SYSLOG_LEVEL")); v != "" {
+		lvl, err := parseLevel(v)
+		if err != nil {
+			return fmt.Errorf("invalid SYSLOG_LEVEL=%q: %w", v, err)
+		}
+		cfg.SyslogLevel = lvl
+		cfg.SyslogLevelSet = true
+	}
 	return nil
 }
 
@@ -274,6 +330,20 @@ func (c *Config) normalize() {
 	c.MQTTClientID = strings.TrimSpace(c.MQTTClientID)
 	c.HADiscoveryPrefix = strings.Trim(strings.TrimSpace(c.HADiscoveryPrefix), "/")
 	c.LogFormat = strings.ToLower(strings.TrimSpace(c.LogFormat))
+	c.SyslogAddr = strings.TrimSpace(c.SyslogAddr)
+	c.SyslogProtocol = strings.ToLower(strings.TrimSpace(c.SyslogProtocol))
+	if c.SyslogProtocol == "" {
+		c.SyslogProtocol = "udp"
+	}
+	c.SyslogFacility = strings.ToLower(strings.TrimSpace(c.SyslogFacility))
+	if c.SyslogFacility == "" {
+		c.SyslogFacility = "daemon"
+	}
+	c.SyslogAppName = strings.TrimSpace(c.SyslogAppName)
+	if c.SyslogAppName == "" {
+		c.SyslogAppName = "solarbank-bot"
+	}
+	c.SyslogHostname = strings.TrimSpace(c.SyslogHostname)
 }
 
 // Validate checks all configuration invariants.
@@ -337,6 +407,20 @@ func (c Config) Validate() error {
 	default:
 		errs = append(errs, fmt.Errorf("LOG_FORMAT must be \"json\" or \"text\", got %q", c.LogFormat))
 	}
+	if _, err := sysloghandler.ParseProtocol(c.SyslogProtocol); err != nil {
+		errs = append(errs, fmt.Errorf("SYSLOG_PROTOCOL: %w", err))
+	}
+	if _, err := sysloghandler.ParseFacility(c.SyslogFacility); err != nil {
+		errs = append(errs, fmt.Errorf("SYSLOG_FACILITY: %w", err))
+	}
+	if c.SyslogAddr != "" {
+		host, port, err := net.SplitHostPort(c.SyslogAddr)
+		if err != nil || host == "" || port == "" {
+			errs = append(errs, fmt.Errorf("SYSLOG_ADDR must be host:port, got %q", c.SyslogAddr))
+		} else if p, pErr := strconv.Atoi(port); pErr != nil || p < 1 || p > 65535 {
+			errs = append(errs, fmt.Errorf("SYSLOG_ADDR port must be in 1..65535, got %q", port))
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -362,6 +446,11 @@ func (c Config) LogValue() slog.Value {
 		slog.Duration("write_cooldown", c.WriteCooldown),
 		slog.Int("max_writes_24h", c.MaxWrites24h),
 		slog.String("health_addr", c.HealthAddr),
+		slog.String("syslog_addr", c.SyslogAddr),
+		slog.String("syslog_protocol", c.SyslogProtocol),
+		slog.String("syslog_facility", c.SyslogFacility),
+		slog.String("syslog_app_name", c.SyslogAppName),
+		slog.String("syslog_hostname", c.SyslogHostname),
 	)
 }
 

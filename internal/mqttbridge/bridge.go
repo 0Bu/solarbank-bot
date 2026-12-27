@@ -245,7 +245,7 @@ func (b *Bridge) PublishDiscovery(msgs []discovery.Message) error {
 // PublishTelemetry publishes retained JSON telemetry plus dedicated retained
 // state topics for usage_mode, deterministic integer state_of_charge, and soc_min.
 func (b *Bridge) PublishTelemetry(t solix.Telemetry) error {
-	cp := t
+	cp := cloneTelemetry(t)
 	b.mu.Lock()
 	b.lastTelemetry = &cp
 	if t.UsageMode != "" {
@@ -257,6 +257,10 @@ func (b *Bridge) PublishTelemetry(t solix.Telemetry) error {
 	}
 	b.mu.Unlock()
 
+	return b.publishTelemetryPayload(t)
+}
+
+func (b *Bridge) publishTelemetryPayload(t solix.Telemetry) error {
 	payload, err := json.Marshal(t)
 	if err != nil {
 		return fmt.Errorf("marshal telemetry: %w", err)
@@ -290,7 +294,7 @@ func (b *Bridge) PublishUsageMode(mode string) error {
 	b.mu.Lock()
 	b.lastUsageMode = mode
 	if b.lastTelemetry != nil {
-		cp := *b.lastTelemetry
+		cp := cloneTelemetry(*b.lastTelemetry)
 		cp.UsageMode = mode
 		if parsed, ok := solix.ParseUsageMode(mode); ok && parsed != solix.UsageModeUnknown {
 			code := int(parsed)
@@ -309,7 +313,7 @@ func (b *Bridge) PublishSOCMin(socMin int) error {
 	b.mu.Lock()
 	b.lastSOCMin = &v
 	if b.lastTelemetry != nil {
-		cp := *b.lastTelemetry
+		cp := cloneTelemetry(*b.lastTelemetry)
 		sv := socMin
 		cp.SOCMin = &sv
 		b.lastTelemetry = &cp
@@ -320,11 +324,15 @@ func (b *Bridge) PublishSOCMin(socMin int) error {
 
 // PublishDiagnostics publishes retained JSON diagnostics.
 func (b *Bridge) PublishDiagnostics(d solix.Diagnostics) error {
-	cp := d
+	cp := cloneDiagnostics(d)
 	b.mu.Lock()
 	b.lastDiag = &cp
 	b.mu.Unlock()
 
+	return b.publishDiagnosticsPayload(d)
+}
+
+func (b *Bridge) publishDiagnosticsPayload(d solix.Diagnostics) error {
 	payload, err := json.Marshal(d)
 	if err != nil {
 		return fmt.Errorf("marshal diagnostics: %w", err)
@@ -337,7 +345,7 @@ func (b *Bridge) republishCached() {
 	msgs := append([]discovery.Message(nil), b.discoveryMsgs...)
 	var telCopy *solix.Telemetry
 	if b.lastTelemetry != nil {
-		cp := *b.lastTelemetry
+		cp := cloneTelemetry(*b.lastTelemetry)
 		telCopy = &cp
 	}
 	usageMode := b.lastUsageMode
@@ -348,7 +356,7 @@ func (b *Bridge) republishCached() {
 	}
 	var diagCopy *solix.Diagnostics
 	if b.lastDiag != nil {
-		cp := *b.lastDiag
+		cp := cloneDiagnostics(*b.lastDiag)
 		diagCopy = &cp
 	}
 	b.mu.RUnlock()
@@ -359,7 +367,18 @@ func (b *Bridge) republishCached() {
 		}
 	}
 	if telCopy != nil {
-		if err := b.PublishTelemetry(*telCopy); err != nil {
+		if telCopy.UsageMode == "" && usageMode != "" {
+			telCopy.UsageMode = usageMode
+			if parsed, ok := solix.ParseUsageMode(usageMode); ok && parsed != solix.UsageModeUnknown {
+				code := int(parsed)
+				telCopy.UsageModeCode = &code
+			}
+		}
+		if telCopy.SOCMin == nil && socMinCopy != nil {
+			v := *socMinCopy
+			telCopy.SOCMin = &v
+		}
+		if err := b.publishTelemetryPayload(*telCopy); err != nil {
 			b.logger.Warn("failed to republish telemetry", "error", err)
 		}
 	} else {
@@ -375,8 +394,44 @@ func (b *Bridge) republishCached() {
 		}
 	}
 	if diagCopy != nil {
-		if err := b.PublishDiagnostics(*diagCopy); err != nil {
+		if err := b.publishDiagnosticsPayload(*diagCopy); err != nil {
 			b.logger.Warn("failed to republish diagnostics", "error", err)
 		}
 	}
+}
+
+func cloneTelemetry(t solix.Telemetry) solix.Telemetry {
+	cp := t
+	cp.UsageModeCode = cloneIntPtr(t.UsageModeCode)
+	cp.YieldTotal = cloneFloatPtr(t.YieldTotal)
+	cp.SOCMin = cloneIntPtr(t.SOCMin)
+	cp.BatteryEnergy = cloneFloatPtr(t.BatteryEnergy)
+	cp.SOCMax = cloneIntPtr(t.SOCMax)
+	cp.BackupSOC = cloneIntPtr(t.BackupSOC)
+	return cp
+}
+
+func cloneDiagnostics(d solix.Diagnostics) solix.Diagnostics {
+	cp := d
+	if d.LastPollAge != nil {
+		v := *d.LastPollAge
+		cp.LastPollAge = &v
+	}
+	return cp
+}
+
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneFloatPtr(p *float64) *float64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }

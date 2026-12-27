@@ -97,10 +97,22 @@ func TestBuildAllDropInContract(t *testing.T) {
 		t.Errorf("unexpected soc_min config: %+v", socMinCfg)
 	}
 
-	// Verify yield_total is kWh total_increasing.
+	// Verify yield_total is kWh total_increasing with null-safe state preservation template.
 	yieldCfg := byEntityID["sensor.system_heim_yield_total"].Config
 	if yieldCfg["unit_of_measurement"] != "kWh" || yieldCfg["state_class"] != "total_increasing" {
 		t.Errorf("unexpected yield_total config: %+v", yieldCfg)
+	}
+	for _, optEID := range []string{
+		"sensor.system_heim_yield_total",
+		"sensor.solarbank_3_e2700_pro_battery_energy",
+		"sensor.solarbank_3_e2700_pro_soc_max",
+		"sensor.solarbank_3_e2700_pro_backup_soc",
+		"sensor.solarbank_bot_last_poll_age",
+	} {
+		tpl, _ := byEntityID[optEID].Config["value_template"].(string)
+		if !strings.Contains(tpl, "this.state") || !strings.Contains(tpl, "is not none") {
+			t.Errorf("%s value_template %q must guard missing/null keys with this.state", optEID, tpl)
+		}
 	}
 }
 

@@ -383,11 +383,14 @@ func doAuthenticated[T any](ctx context.Context, c *Client, path string, payload
 		status, err := c.doJSON(ctx, path, payload, true, &resp)
 		if err != nil {
 			var authErr *AuthError
-			if errors.As(err, &authErr) && attempt == 0 {
-				if loginErr := c.ensureAuthenticated(ctx, usedToken); loginErr != nil {
-					return APIResponse[T]{}, loginErr
+			if errors.As(err, &authErr) {
+				if attempt == 0 {
+					if loginErr := c.ensureAuthenticated(ctx, usedToken); loginErr != nil {
+						return APIResponse[T]{}, loginErr
+					}
+					continue
 				}
-				continue
+				c.InvalidateToken()
 			}
 			return APIResponse[T]{}, err
 		}
@@ -402,6 +405,7 @@ func doAuthenticated[T any](ctx context.Context, c *Client, path string, payload
 				}
 				continue
 			}
+			c.InvalidateToken()
 			return APIResponse[T]{}, &AuthError{HTTPStatus: status, APICode: resp.Code, Message: resp.Msg}
 		}
 		return APIResponse[T]{}, &APIError{Path: path, Code: resp.Code, Message: resp.Msg, TraceID: resp.TraceID}
@@ -473,7 +477,11 @@ func (c *Client) doJSON(ctx context.Context, path string, payload any, authentic
 		return resp.StatusCode, fmt.Errorf("http 463 on %s requires retry with encrypted transport", path)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, fmt.Errorf("http %d on %s: %s", resp.StatusCode, path, strings.TrimSpace(string(respBody)))
+		snippet := strings.TrimSpace(string(respBody))
+		if len(snippet) > 256 {
+			snippet = snippet[:256] + "..."
+		}
+		return resp.StatusCode, fmt.Errorf("http %d on %s: %s", resp.StatusCode, path, snippet)
 	}
 
 	if c.enc.Enabled() {

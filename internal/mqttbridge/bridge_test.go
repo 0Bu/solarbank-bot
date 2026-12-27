@@ -224,3 +224,43 @@ func TestBridgePublishUsageModeAndSOCMinCachedAcrossReconnect(t *testing.T) {
 		t.Errorf("HA birth republished usage_mode = %q, want manual", lastUsage)
 	}
 }
+
+func TestBridgeRepublishMergesCachedUsageModeAndSOCMin(t *testing.T) {
+	ft := newFakeTransport()
+	topics := discovery.NewTopics("solarbank-bot")
+	b := New(ft, topics, "homeassistant", Handlers{}, nil)
+
+	if err := b.PublishUsageMode("manual"); err != nil {
+		t.Fatalf("PublishUsageMode: %v", err)
+	}
+	if err := b.PublishSOCMin(20); err != nil {
+		t.Fatalf("PublishSOCMin: %v", err)
+	}
+	// Publish telemetry without UsageMode / SOCMin populated.
+	if err := b.PublishTelemetry(solix.Telemetry{
+		ReadAt:        "2026-12-27T00:00:00Z",
+		SiteID:        "site-1",
+		DeviceSN:      "SN1",
+		Model:         "A17C5",
+		StateOfCharge: 55,
+		Mode:          solix.ModeBypass,
+	}); err != nil {
+		t.Fatalf("PublishTelemetry: %v", err)
+	}
+
+	before := len(ft.messages())
+	b.OnConnected()
+
+	var sawUsage, sawSOCMin bool
+	for _, m := range ft.messages()[before:] {
+		if m.Topic == topics.UsageMode && m.Payload == "manual" {
+			sawUsage = true
+		}
+		if m.Topic == topics.SOCMin && m.Payload == "20" {
+			sawSOCMin = true
+		}
+	}
+	if !sawUsage || !sawSOCMin {
+		t.Fatalf("expected reconnect to merge cached usage_mode & soc_min into telemetry republish, sawUsage=%v sawSOCMin=%v", sawUsage, sawSOCMin)
+	}
+}
