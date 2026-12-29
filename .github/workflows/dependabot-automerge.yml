@@ -1,0 +1,111 @@
+name: dependabot-automerge
+
+on:
+  workflow_run:
+    workflows: ["test", "docker"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-automerge
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    name: auto-merge
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Verify checks and squash-merge Dependabot PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+
+          case "$HEAD_BRANCH" in
+            dependabot/go_modules/*|dependabot/docker/*|dependabot/github_actions/*)
+              ;;
+            *)
+              echo "Skipping non-eligible Dependabot branch: $HEAD_BRANCH"
+              exit 0
+              ;;
+          esac
+
+          pr_json="$(gh pr list --repo "$REPO" --state open --head "$HEAD_BRANCH" --base main --json number,headRefOid,author,isDraft,mergeable)"
+          pr_count="$(printf '%s' "$pr_json" | jq 'length')"
+          if [ "$pr_count" -ne 1 ]; then
+            echo "Expected 1 open PR for $HEAD_BRANCH, found $pr_count; skipping."
+            exit 0
+          fi
+
+          pr_number="$(printf '%s' "$pr_json" | jq -r '.[0].number')"
+          pr_head="$(printf '%s' "$pr_json" | jq -r '.[0].headRefOid')"
+          pr_author="$(printf '%s' "$pr_json" | jq -r '.[0].author.login')"
+          pr_draft="$(printf '%s' "$pr_json" | jq -r '.[0].isDraft')"
+          pr_mergeable="$(printf '%s' "$pr_json" | jq -r '.[0].mergeable')"
+
+          if [ "$pr_author" != "app/dependabot" ] && [ "$pr_author" != "dependabot[bot]" ]; then
+            echo "Unexpected PR author: $pr_author" >&2
+            exit 1
+          fi
+          if [ "$pr_draft" = "true" ] || [ "$pr_head" != "$HEAD_SHA" ]; then
+            echo "PR #$pr_number is draft or head SHA changed ($pr_head != $HEAD_SHA); skipping."
+            exit 0
+          fi
+          if [ "$pr_mergeable" = "CONFLICTING" ]; then
+            echo "PR #$pr_number has merge conflicts; waiting for Dependabot rebase."
+            exit 0
+          fi
+
+          commits_json="$(gh api --paginate "repos/$REPO/pulls/$pr_number/commits?per_page=100" | jq -s 'add')"
+          commit_count="$(printf '%s' "$commits_json" | jq 'length')"
+          invalid_count="$(printf '%s' "$commits_json" | jq '[.[] | select(.author.login != "dependabot[bot]" or .commit.verification.verified != true)] | length')"
+          if [ "$commit_count" -eq 0 ] || [ "$invalid_count" -ne 0 ]; then
+            echo "PR #$pr_number has unverified or non-Dependabot commits ($invalid_count/$commit_count); refusing auto-merge." >&2
+            exit 1
+          fi
+
+          files_json="$(gh api --paginate "repos/$REPO/pulls/$pr_number/files?per_page=100" | jq -s 'add')"
+          requires_docker="$(printf '%s' "$files_json" | jq -r '
+            any(.[]; .filename | test("(\\.go$|^go\\.mod$|^go\\.sum$|^Dockerfile$|^\\.dockerignore$|^\\.github/workflows/docker\\.yml$|^\\.github/actions/build-image/action\\.yml$)"))
+          ')"
+
+          checks_json="$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?filter=latest&per_page=100")"
+          not_green="$(printf '%s' "$checks_json" | jq '
+            [.check_runs[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral"))] | length
+          ')"
+          if [ "$not_green" -ne 0 ]; then
+            echo "PR #$pr_number still has pending or unsuccessful checks ($not_green); waiting."
+            exit 0
+          fi
+
+          required_checks='["go","helm"]'
+          if [ "$requires_docker" = "true" ]; then
+            required_checks='["go","helm","build"]'
+          fi
+          missing_required="$(printf '%s' "$checks_json" | jq --argjson req "$required_checks" '
+            [ $req[] as $name | select((.check_runs | any(.name == $name and .status == "completed" and .conclusion == "success")) | not) ] | length
+          ')"
+          if [ "$missing_required" -ne 0 ]; then
+            echo "PR #$pr_number is missing required successful checks ($missing_required); waiting."
+            exit 0
+          fi
+
+          gh pr merge "$pr_number" --repo "$REPO" --squash --delete-branch --match-head-commit "$HEAD_SHA"
+
+          # Merges performed with GITHUB_TOKEN do not trigger on:push workflows,
+          # so dispatch test.yml on main to run tests and publish any image release.
+          gh workflow run test.yml --repo "$REPO" --ref main
