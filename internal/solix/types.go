@@ -328,6 +328,34 @@ type SiteSummary struct {
 	PowerSiteType int    `json:"power_site_type"`
 }
 
+// BindDevicesData is returned by POST /power_service/v1/app/get_relate_and_bind_devices.
+type BindDevicesData struct {
+	Data []BindDevice `json:"data"`
+}
+
+// BindDevice describes one bound or shared device returned by get_relate_and_bind_devices.
+type BindDevice struct {
+	DeviceSN        string `json:"device_sn"`
+	ProductCode     string `json:"product_code"`
+	DeviceName      string `json:"device_name"`
+	DeviceSWVersion string `json:"device_sw_version"`
+}
+
+// UpgradeRecordData is returned by POST /power_service/v1/app/get_upgrade_record.
+type UpgradeRecordData struct {
+	DeviceSN          string          `json:"device_sn"`
+	SiteID            string          `json:"site_id"`
+	UpgradeRecordList []UpgradeRecord `json:"upgrade_record_list"`
+}
+
+// UpgradeRecord represents one historical firmware upgrade entry.
+type UpgradeRecord struct {
+	UpgradeTime    string `json:"upgrade_time"`
+	UpgradeVersion string `json:"upgrade_version"`
+	PreVersion     string `json:"pre_version"`
+	DeviceSN       string `json:"device_sn"`
+}
+
 // ScenInfo is the data payload returned by POST /power_service/v1/site/get_scen_info.
 type ScenInfo struct {
 	SiteInfo      SiteInfo      `json:"site_info"`

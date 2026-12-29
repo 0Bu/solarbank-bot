@@ -4,7 +4,7 @@ Focused Go service replacing the Home Assistant `anker_solix` custom integration
 
 ## Highlights
 
-- **5 Cloud-REST endpoints only** (`passport/login`, `get_site_list`, `get_scen_info`, `get_site_device_param` `param_type="6"` & `"18"`, `set_site_device_param` `param_type="6"`).
+- **Minimal Cloud-REST footprint** (`passport/login`, `get_site_list`, `get_scen_info`, `get_site_device_param` `param_type="6"` & `"18"`, `set_site_device_param` `param_type="6"`, plus hourly read-only firmware lookup via `get_relate_and_bind_devices` with `get_upgrade_record` fallback).
 - **Exact 1:1 Home Assistant Drop-In** via `default_entity_id` for all 9 actively consumed entities, plus 12 Monitoring-Plus entities and 5 bot diagnostic entities (`ENTITY_ID_MODE=dropin|prefixed` for conflict-free pre-cutover testing).
 - **Flash-Wear Guard (GD32F303VG SPI Flash Protection)**:
   - Allows writing **only** `manual` (`3`) and `smartmeter` (`1`), while exposing all 5 `usage_mode` options (`manual`, `smartmeter`, `backup`, `smart`, `time_slot`) for display.
