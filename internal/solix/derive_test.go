@@ -227,6 +227,20 @@ func TestDeriveBatteryEnergyFallbackAndNaNSafety(t *testing.T) {
 			t.Errorf("FlexFloat(%s) = {Value:%v Set:%v}, want unset 0", raw, f.Value, f.Set)
 		}
 	}
+
+	// NominalBatteryUnitWh exposes single-source-of-truth per-module nominal capacities.
+	for model, want := range map[string]float64{
+		"A17C5":   2688,
+		" a17c5 ": 2688,
+		"A17C0":   1600,
+		"A17C3":   1600,
+		"AE103":   5024,
+		"UNKNOWN": 0,
+	} {
+		if got := NominalBatteryUnitWh(model); got != want {
+			t.Errorf("NominalBatteryUnitWh(%q) = %v, want %v", model, got, want)
+		}
+	}
 }
 
 func TestBuildModeSwitchPayloads(t *testing.T) {
