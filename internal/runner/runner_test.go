@@ -651,3 +651,237 @@ func TestRunnerFirmwareTrackingFallbackAndChangeRepublish(t *testing.T) {
 		}
 	})
 }
+
+func TestRunnerStabilizesBatteryEnergyAndSubPackages(t *testing.T) {
+	newRunner := func(api *fakeSolixAPI, pub *fakePublisher, cfg config.Config, now *time.Time, logBuf *bytes.Buffer) *Runner {
+		return New(Options{
+			Config:    cfg,
+			Version:   "0.2.2",
+			API:       api,
+			Publisher: pub,
+			Topics:    discovery.NewTopics(cfg.MQTTTopic),
+			Guard:     guard.New(30*time.Second, 40, func() time.Time { return *now }),
+			Logger:    slog.New(slog.NewJSONHandler(logBuf, nil)),
+			Now:       func() time.Time { return *now },
+			Sleep:     func(_ context.Context, _ time.Duration) error { return nil },
+		})
+	}
+
+	t.Run("holds sub_package_num and battery_energy across 1->0->1 glitch", func(t *testing.T) {
+		api, pub, cfg := newTestFixture()
+		api.scen.SolarbankInfo.SolarbankList[0].BatteryPower = solix.FlexFloat{Value: 20, Set: true}
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 1, Set: true}
+		now := time.Date(2026, 12, 29, 7, 25, 0, 0, time.UTC)
+		var logBuf bytes.Buffer
+		r := newRunner(api, pub, cfg, &now, &logBuf)
+		ctx := context.Background()
+
+		// Initial healthy poll: 2688 * 2 = 5376 Wh -> 20% = 1075 Wh.
+		r.PollFast(ctx)
+		tel := pub.telemetries[len(pub.telemetries)-1]
+		if tel.SubPackages != 1 || tel.BatteryEnergy == nil || *tel.BatteryEnergy != 1075 {
+			t.Fatalf("initial telemetry = (sub=%d, energy=%v), want (1, 1075)", tel.SubPackages, tel.BatteryEnergy)
+		}
+
+		// Simulate 20-minute morning cloud glitch reporting sub_package_num=0.
+		for i := range 20 {
+			now = now.Add(time.Minute)
+			api.scen.SolarbankInfo.SolarbankList = []solix.SolarbankDevice{{
+				DevicePN:      "A17C5",
+				DeviceSN:      "SN17C5TEST0001",
+				BatteryPower:  solix.FlexFloat{Value: 20, Set: true},
+				SubPackageNum: solix.FlexInt{Value: 0, Set: true},
+			}}
+			orig := api.scen.SolarbankInfo.SolarbankList
+			r.PollFast(ctx)
+			if orig[0].SubPackageNum.Value != 0 {
+				t.Fatalf("poll %d mutated caller slice: sub_package_num=%d", i, orig[0].SubPackageNum.Value)
+			}
+			tel = pub.telemetries[len(pub.telemetries)-1]
+			if tel.SubPackages != 1 || tel.BatteryEnergy == nil || *tel.BatteryEnergy != 1075 {
+				t.Fatalf("poll %d during glitch = (sub=%d, energy=%v), want (1, 1075)", i, tel.SubPackages, tel.BatteryEnergy)
+			}
+		}
+		if got := strings.Count(logBuf.String(), "holding last known sub_package_num during transient drop"); got != 1 {
+			t.Errorf("expected single warning log during glitch window, got %d", got)
+		}
+
+		// Recovery back to 1 clears pending state and logs recovery.
+		now = now.Add(time.Minute)
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 1, Set: true}
+		r.PollFast(ctx)
+		tel = pub.telemetries[len(pub.telemetries)-1]
+		if tel.SubPackages != 1 || tel.BatteryEnergy == nil || *tel.BatteryEnergy != 1075 {
+			t.Fatalf("recovered telemetry = (sub=%d, energy=%v), want (1, 1075)", tel.SubPackages, tel.BatteryEnergy)
+		}
+		if !strings.Contains(logBuf.String(), "sub_package_num recovered") {
+			t.Errorf("expected recovery log, got %s", logBuf.String())
+		}
+	})
+
+	t.Run("holds sub_package_num when omitted or negative after known good value", func(t *testing.T) {
+		api, pub, cfg := newTestFixture()
+		api.scen.SolarbankInfo.SolarbankList[0].BatteryPower = solix.FlexFloat{Value: 20, Set: true}
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 1, Set: true}
+		now := time.Date(2026, 12, 29, 7, 25, 0, 0, time.UTC)
+		var logBuf bytes.Buffer
+		r := newRunner(api, pub, cfg, &now, &logBuf)
+		ctx := context.Background()
+
+		r.PollFast(ctx)
+		for _, glitch := range []solix.FlexInt{{Set: false}, {Value: -1, Set: true}} {
+			now = now.Add(time.Minute)
+			api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = glitch
+			r.PollFast(ctx)
+			tel := pub.telemetries[len(pub.telemetries)-1]
+			if tel.SubPackages != 1 || tel.BatteryEnergy == nil || *tel.BatteryEnergy != 1075 {
+				t.Fatalf("glitch %+v telemetry = (sub=%d, energy=%v), want (1, 1075)", glitch, tel.SubPackages, tel.BatteryEnergy)
+			}
+		}
+		// Recovery after missing/invalid value still logs recovery cleanly.
+		now = now.Add(time.Minute)
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 1, Set: true}
+		r.PollFast(ctx)
+		if !strings.Contains(logBuf.String(), "sub_package_num recovered") {
+			t.Errorf("expected recovery log, got %s", logBuf.String())
+		}
+	})
+
+	t.Run("standalone 0 expansion packs works immediately without warnings", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			sub  solix.FlexInt
+		}{
+			{"explicit zero", solix.FlexInt{Value: 0, Set: true}},
+			{"omitted", solix.FlexInt{Set: false}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				api, pub, cfg := newTestFixture()
+				api.scen.SolarbankInfo.SolarbankList[0].BatteryPower = solix.FlexFloat{Value: 20, Set: true}
+				api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = tc.sub
+				now := time.Date(2026, 12, 29, 7, 25, 0, 0, time.UTC)
+				var logBuf bytes.Buffer
+				r := newRunner(api, pub, cfg, &now, &logBuf)
+
+				r.PollFast(context.Background())
+				tel := pub.telemetries[len(pub.telemetries)-1]
+				if tel.SubPackages != 0 || tel.BatteryEnergy == nil || *tel.BatteryEnergy != 538 {
+					t.Fatalf("standalone telemetry = (sub=%d, energy=%v), want (0, 538)", tel.SubPackages, tel.BatteryEnergy)
+				}
+				if strings.Contains(logBuf.String(), "holding") {
+					t.Errorf("unexpected hold warning for standalone device: %s", logBuf.String())
+				}
+			})
+		}
+	})
+
+	t.Run("accepts sustained sub_package_num decrease after confirmation window and ignores stale PollSlow", func(t *testing.T) {
+		api, pub, cfg := newTestFixture()
+		api.scen.SolarbankInfo.SolarbankList[0].BatteryPower = solix.FlexFloat{Value: 20, Set: true}
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 1, Set: true}
+		now := time.Date(2026, 12, 29, 7, 25, 0, 0, time.UTC)
+		var logBuf bytes.Buffer
+		r := newRunner(api, pub, cfg, &now, &logBuf)
+		ctx := context.Background()
+
+		r.PollFast(ctx)
+		now = now.Add(time.Minute)
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 0, Set: true}
+		r.PollFast(ctx)
+
+		// PollSlow re-publishing cached r.lastScen past 2h must NOT confirm the drop.
+		now = now.Add(batteryConfigDropConfirm)
+		r.PollSlow(ctx)
+		tel := pub.telemetries[len(pub.telemetries)-1]
+		if tel.SubPackages != 1 || tel.BatteryEnergy == nil || *tel.BatteryEnergy != 1075 {
+			t.Fatalf("PollSlow should keep held snapshot (sub=%d, energy=%v), want (1, 1075)", tel.SubPackages, tel.BatteryEnergy)
+		}
+
+		// A fresh PollFast after 2h confirms the sustained removal of the expansion pack.
+		r.PollFast(ctx)
+		tel = pub.telemetries[len(pub.telemetries)-1]
+		if tel.SubPackages != 0 || tel.BatteryEnergy == nil || *tel.BatteryEnergy != 538 {
+			t.Fatalf("after 2h confirmation telemetry = (sub=%d, energy=%v), want (0, 538)", tel.SubPackages, tel.BatteryEnergy)
+		}
+		if !strings.Contains(logBuf.String(), "accepted sustained sub_package_num decrease") {
+			t.Errorf("expected sustained decrease log, got %s", logBuf.String())
+		}
+	})
+
+	t.Run("guards transient battery_capacity drop while allowing small SOH adjustment", func(t *testing.T) {
+		api, pub, cfg := newTestFixture()
+		api.scen.SolarbankInfo.SolarbankList[0].BatteryPower = solix.FlexFloat{Value: 20, Set: true}
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 1, Set: true}
+		now := time.Date(2026, 12, 29, 7, 25, 0, 0, time.UTC)
+		var logBuf bytes.Buffer
+		r := newRunner(api, pub, cfg, &now, &logBuf)
+		ctx := context.Background()
+
+		// Start with explicit capacity unset (implied 5376 Wh), then glitch with halved explicit 2688 Wh and sub_package_num=0.
+		r.PollFast(ctx)
+		now = now.Add(time.Minute)
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 0, Set: true}
+		api.scen.SolarbankInfo.SolarbankList[0].BatteryCapacity = solix.FlexFloat{Value: 2688, Set: true}
+		r.PollFast(ctx)
+		tel := pub.telemetries[len(pub.telemetries)-1]
+		if tel.SubPackages != 1 || tel.BatteryEnergy == nil || *tel.BatteryEnergy != 1075 {
+			t.Fatalf("combined glitch telemetry = (sub=%d, energy=%v), want (1, 1075)", tel.SubPackages, tel.BatteryEnergy)
+		}
+
+		// Recovery with slight legitimate SOH capacity (5242 Wh -> 20% = 1048 Wh) is accepted immediately.
+		now = now.Add(time.Minute)
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 1, Set: true}
+		api.scen.SolarbankInfo.SolarbankList[0].BatteryCapacity = solix.FlexFloat{Value: 5242, Set: true}
+		r.PollFast(ctx)
+		tel = pub.telemetries[len(pub.telemetries)-1]
+		if tel.BatteryEnergy == nil || *tel.BatteryEnergy != 1048 {
+			t.Fatalf("SOH capacity telemetry = %v, want 1048", tel.BatteryEnergy)
+		}
+
+		// Transient drop from explicit 5242 Wh to 2688 Wh is held at 5242 Wh.
+		now = now.Add(time.Minute)
+		api.scen.SolarbankInfo.SolarbankList[0].BatteryCapacity = solix.FlexFloat{Value: 2688, Set: true}
+		r.PollFast(ctx)
+		tel = pub.telemetries[len(pub.telemetries)-1]
+		if tel.BatteryEnergy == nil || *tel.BatteryEnergy != 1048 {
+			t.Fatalf("held explicit capacity telemetry = %v, want 1048", tel.BatteryEnergy)
+		}
+		// After sustained 2h removal of expansion pack with battery_capacity unset, cached 5242 Wh is cleared.
+		now = now.Add(time.Minute)
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 0, Set: true}
+		api.scen.SolarbankInfo.SolarbankList[0].BatteryCapacity = solix.FlexFloat{}
+		r.PollFast(ctx)
+		now = now.Add(batteryConfigDropConfirm)
+		r.PollFast(ctx)
+		tel = pub.telemetries[len(pub.telemetries)-1]
+		if tel.SubPackages != 0 || tel.BatteryEnergy == nil || *tel.BatteryEnergy != 538 {
+			t.Fatalf("sustained removal with unset capacity = (sub=%d, energy=%v), want (0, 538)", tel.SubPackages, tel.BatteryEnergy)
+		}
+	})
+
+	t.Run("accepts expansion pack addition immediately even when battery_capacity is unset", func(t *testing.T) {
+		api, pub, cfg := newTestFixture()
+		api.scen.SolarbankInfo.SolarbankList[0].BatteryPower = solix.FlexFloat{Value: 20, Set: true}
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 0, Set: true}
+		api.scen.SolarbankInfo.SolarbankList[0].BatteryCapacity = solix.FlexFloat{Value: 2688, Set: true}
+		now := time.Date(2026, 12, 29, 7, 25, 0, 0, time.UTC)
+		var logBuf bytes.Buffer
+		r := newRunner(api, pub, cfg, &now, &logBuf)
+		ctx := context.Background()
+
+		r.PollFast(ctx)
+		tel := pub.telemetries[len(pub.telemetries)-1]
+		if tel.SubPackages != 0 || tel.BatteryEnergy == nil || *tel.BatteryEnergy != 538 {
+			t.Fatalf("initial standalone = (sub=%d, energy=%v), want (0, 538)", tel.SubPackages, tel.BatteryEnergy)
+		}
+
+		now = now.Add(time.Minute)
+		api.scen.SolarbankInfo.SolarbankList[0].SubPackageNum = solix.FlexInt{Value: 1, Set: true}
+		api.scen.SolarbankInfo.SolarbankList[0].BatteryCapacity = solix.FlexFloat{}
+		r.PollFast(ctx)
+		tel = pub.telemetries[len(pub.telemetries)-1]
+		if tel.SubPackages != 1 || tel.BatteryEnergy == nil || *tel.BatteryEnergy != 1075 {
+			t.Fatalf("after adding expansion pack = (sub=%d, energy=%v), want (1, 1075)", tel.SubPackages, tel.BatteryEnergy)
+		}
+	})
+}

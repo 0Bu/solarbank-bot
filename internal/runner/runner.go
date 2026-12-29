@@ -88,15 +88,33 @@ type Runner struct {
 	lastScen            *solix.ScenInfo
 	lastSched           *solix.ScheduleParam
 	lastStation         *solix.StationParam
+	batteryMeta         batteryMetaState
 
 	// Exponential auth backoff state.
 	authBackoff      time.Duration
 	authBackoffUntil time.Time
 }
 
+type batteryMetaState struct {
+	deviceSN string
+
+	hasSubPackages  bool
+	lastSubPackages int
+	pendingSub      int
+	pendingSubSince time.Time
+	subDropLogged   bool
+
+	hasCapacityWh   bool
+	lastCapacityWh  float64
+	pendingCapWh    float64
+	pendingCapSince time.Time
+	capDropLogged   bool
+}
+
 const (
-	preWriteSchedMaxAge     = 15 * time.Second
-	firmwareRefreshInterval = 1 * time.Hour
+	preWriteSchedMaxAge      = 15 * time.Second
+	firmwareRefreshInterval  = 1 * time.Hour
+	batteryConfigDropConfirm = 2 * time.Hour
 )
 
 // New creates a Runner.
@@ -246,10 +264,11 @@ func (r *Runner) PollFast(ctx context.Context) {
 	now := r.now()
 	r.lastPollAt = now
 	r.cloudConnected = true
+	r.maybeRefreshFirmware(ctx, scen, now)
+	scen = r.stabilizeBatteryMetadata(scen, now)
 	r.lastScen = &scen
 	r.health.MarkPollSuccess(now)
 
-	r.maybeRefreshFirmware(ctx, scen, now)
 	r.publishLatestTelemetry()
 	r.publishDiagnostics()
 }
@@ -595,6 +614,197 @@ func (r *Runner) maybeRefreshFirmware(ctx context.Context, scen solix.ScenInfo, 
 		r.cachedFirmware = fw
 		r.cachedFirmwareSrc = "get_upgrade_record"
 	}
+}
+
+func (r *Runner) stabilizeBatteryMetadata(scen solix.ScenInfo, now time.Time) solix.ScenInfo {
+	idx := selectDeviceIndex(scen.SolarbankInfo, r.cfg.SolixDeviceSN)
+	if idx < 0 {
+		return scen
+	}
+
+	devs := make([]solix.SolarbankDevice, len(scen.SolarbankInfo.SolarbankList))
+	copy(devs, scen.SolarbankInfo.SolarbankList)
+	dev := devs[idx]
+
+	st := &r.batteryMeta
+	if !strings.EqualFold(st.deviceSN, dev.DeviceSN) {
+		*st = batteryMetaState{deviceSN: dev.DeviceSN}
+	}
+
+	model := strings.TrimSpace(dev.DevicePN)
+	if model == "" {
+		model = "A17C5"
+	}
+
+	subChanged := false
+	reportedSub := dev.SubPackageNum
+	switch {
+	case !reportedSub.Set || reportedSub.Value < 0:
+		if st.hasSubPackages {
+			if !st.subDropLogged {
+				r.logger.Warn("holding last known sub_package_num during missing/invalid cloud value",
+					"model", model,
+					"held_sub_packages", st.lastSubPackages,
+					"reported_set", reportedSub.Set,
+					"reported_sub_packages", reportedSub.Value,
+				)
+				st.subDropLogged = true
+			}
+			dev.SubPackageNum = solix.FlexInt{Value: st.lastSubPackages, Set: true}
+		}
+		st.pendingSubSince = time.Time{}
+
+	case !st.hasSubPackages:
+		st.hasSubPackages = true
+		st.lastSubPackages = reportedSub.Value
+		st.pendingSubSince = time.Time{}
+		st.subDropLogged = false
+
+	case reportedSub.Value >= st.lastSubPackages:
+		if !st.pendingSubSince.IsZero() || st.subDropLogged {
+			r.logger.Info("sub_package_num recovered",
+				"model", model,
+				"sub_packages", reportedSub.Value,
+			)
+		}
+		if reportedSub.Value > st.lastSubPackages {
+			subChanged = true
+		}
+		st.lastSubPackages = reportedSub.Value
+		st.pendingSubSince = time.Time{}
+		st.subDropLogged = false
+
+	default:
+		if st.pendingSubSince.IsZero() || st.pendingSub != reportedSub.Value {
+			st.pendingSub = reportedSub.Value
+			st.pendingSubSince = now
+		}
+		if now.Sub(st.pendingSubSince) >= batteryConfigDropConfirm {
+			r.logger.Warn("accepted sustained sub_package_num decrease",
+				"model", model,
+				"previous_sub_packages", st.lastSubPackages,
+				"sub_packages", reportedSub.Value,
+				"held_for", now.Sub(st.pendingSubSince).Round(time.Second).String(),
+			)
+			st.lastSubPackages = reportedSub.Value
+			st.pendingSubSince = time.Time{}
+			st.subDropLogged = false
+			subChanged = true
+		} else {
+			if !st.subDropLogged {
+				r.logger.Warn("holding last known sub_package_num during transient drop",
+					"model", model,
+					"held_sub_packages", st.lastSubPackages,
+					"reported_sub_packages", reportedSub.Value,
+					"confirm_after", batteryConfigDropConfirm.String(),
+				)
+				st.subDropLogged = true
+			}
+			dev.SubPackageNum = solix.FlexInt{Value: st.lastSubPackages, Set: true}
+		}
+	}
+
+	if subChanged && (!dev.BatteryCapacity.Set || dev.BatteryCapacity.Value <= 0) {
+		st.hasCapacityWh = false
+		st.lastCapacityWh = 0
+		st.pendingCapSince = time.Time{}
+		st.capDropLogged = false
+	}
+
+	refCapWh := st.lastCapacityWh
+	if !st.hasCapacityWh {
+		if unitWh := solix.NominalBatteryUnitWh(model); unitWh > 0 && st.hasSubPackages {
+			refCapWh = unitWh * float64(1+st.lastSubPackages)
+		}
+	}
+
+	reportedCap := dev.BatteryCapacity
+	switch {
+	case !reportedCap.Set || reportedCap.Value <= 0:
+		if st.hasCapacityWh {
+			dev.BatteryCapacity = solix.FlexFloat{Value: st.lastCapacityWh, Set: true}
+		}
+		st.pendingCapSince = time.Time{}
+
+	case isSuspiciousCapacityDrop(refCapWh, reportedCap.Value, model):
+		if st.pendingCapSince.IsZero() || st.pendingCapWh != reportedCap.Value {
+			st.pendingCapWh = reportedCap.Value
+			st.pendingCapSince = now
+		}
+		if now.Sub(st.pendingCapSince) >= batteryConfigDropConfirm {
+			r.logger.Warn("accepted sustained battery_capacity decrease",
+				"model", model,
+				"previous_capacity_wh", refCapWh,
+				"capacity_wh", reportedCap.Value,
+				"held_for", now.Sub(st.pendingCapSince).Round(time.Second).String(),
+			)
+			st.hasCapacityWh = true
+			st.lastCapacityWh = reportedCap.Value
+			st.pendingCapSince = time.Time{}
+			st.capDropLogged = false
+		} else {
+			if !st.capDropLogged {
+				r.logger.Warn("holding battery capacity during transient battery_capacity drop",
+					"model", model,
+					"held_capacity_wh", refCapWh,
+					"reported_capacity_wh", reportedCap.Value,
+					"confirm_after", batteryConfigDropConfirm.String(),
+				)
+				st.capDropLogged = true
+			}
+			if st.hasCapacityWh {
+				dev.BatteryCapacity = solix.FlexFloat{Value: st.lastCapacityWh, Set: true}
+			} else {
+				dev.BatteryCapacity = solix.FlexFloat{}
+			}
+		}
+
+	default:
+		if !st.pendingCapSince.IsZero() || st.capDropLogged {
+			r.logger.Info("battery_capacity recovered",
+				"model", model,
+				"capacity_wh", reportedCap.Value,
+			)
+		}
+		st.hasCapacityWh = true
+		st.lastCapacityWh = reportedCap.Value
+		st.pendingCapSince = time.Time{}
+		st.capDropLogged = false
+	}
+
+	devs[idx] = dev
+	scen.SolarbankInfo.SolarbankList = devs
+	return scen
+}
+
+func selectDeviceIndex(info solix.SolarbankInfo, preferredSN string) int {
+	if len(info.SolarbankList) == 0 {
+		return -1
+	}
+	if preferredSN != "" {
+		for i, dev := range info.SolarbankList {
+			if strings.EqualFold(dev.DeviceSN, preferredSN) {
+				return i
+			}
+		}
+		return -1
+	}
+	for i, dev := range info.SolarbankList {
+		if strings.EqualFold(dev.DevicePN, "A17C5") {
+			return i
+		}
+	}
+	return 0
+}
+
+func isSuspiciousCapacityDrop(refWh, reportedWh float64, model string) bool {
+	if refWh <= 0 || reportedWh <= 0 || reportedWh >= refWh {
+		return false
+	}
+	if unitWh := solix.NominalBatteryUnitWh(model); unitWh > 0 {
+		return refWh-reportedWh >= 0.5*unitWh
+	}
+	return reportedWh <= 0.75*refWh
 }
 
 func latestUpgradeVersion(records []solix.UpgradeRecord) string {

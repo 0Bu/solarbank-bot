@@ -363,19 +363,27 @@ func round2(v float64) float64 {
 	return math.Round(v*100) / 100
 }
 
+// NominalBatteryUnitWh returns the nominal per-module capacity in Wh for a
+// known Solarbank model code, or 0 if the model is unknown.
+func NominalBatteryUnitWh(model string) float64 {
+	switch strings.ToUpper(strings.TrimSpace(model)) {
+	case "A17C5":
+		return 2688
+	case "A17C0", "A17C1", "A17C2", "A17C3":
+		return 1600
+	case "AE103":
+		return 5024
+	default:
+		return 0
+	}
+}
+
 func deriveBatteryCapacityWh(dev SolarbankDevice, model string) float64 {
 	if dev.BatteryCapacity.Set && dev.BatteryCapacity.Value > 0 {
 		return dev.BatteryCapacity.Value
 	}
-	var unitWh float64
-	switch strings.ToUpper(strings.TrimSpace(model)) {
-	case "A17C5":
-		unitWh = 2688
-	case "A17C0", "A17C1", "A17C2", "A17C3":
-		unitWh = 1600
-	case "AE103":
-		unitWh = 5024
-	default:
+	unitWh := NominalBatteryUnitWh(model)
+	if unitWh == 0 {
 		return 0
 	}
 	sub := dev.SubPackageNum.Value
