@@ -1,0 +1,72 @@
+name: release
+
+# Called by test.yml on main pushes only after go and helm checks succeed.
+on:
+  workflow_call:
+
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+
+jobs:
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Serialize the entire plan -> build/push -> tag -> chart-bump -> release
+    # transaction so concurrent main pushes never race on the same version.
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Plan release
+        id: plan
+        run: |
+          tag=$(scripts/release-plan.sh "$GITHUB_SHA")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push release image
+        if: steps.plan.outputs.tag != ''
+        uses: ./.github/actions/build-image
+        with:
+          version: ${{ steps.plan.outputs.version }}
+          push: "true"
+          token: ${{ github.token }}
+
+      - name: Push release tag
+        if: steps.plan.outputs.tag != ''
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          if git fetch --no-tags origin "refs/tags/${TAG}:refs/tags/${TAG}" 2>/dev/null; then
+            existing=$(git rev-parse "refs/tags/${TAG}^{commit}")
+            if [[ "$existing" != "$GITHUB_SHA" ]]; then
+              echo "::error::Tag ${TAG} already exists on ${existing}, expected ${GITHUB_SHA}"
+              exit 1
+            fi
+            echo "Tag ${TAG} already points to ${GITHUB_SHA}."
+          else
+            git push origin "${GITHUB_SHA}:refs/tags/${TAG}"
+          fi
+
+      - name: Bump Helm chart version and appVersion on main
+        if: steps.plan.outputs.tag != ''
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: scripts/release-bump-chart.sh "$VERSION"
+
+      - name: Create GitHub Release
+        if: steps.plan.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi

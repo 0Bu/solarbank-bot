@@ -1,0 +1,110 @@
+name: Build and optionally push container image
+description: Runs govulncheck against the pinned Go builder toolchain and builds/pushes the multi-arch container image.
+
+inputs:
+  version:
+    description: Release version without leading v (e.g. 0.2.4). Leave empty for PR/dry-run builds.
+    required: false
+    default: ""
+  push:
+    description: Whether to push the built image to GHCR ("true" or "false").
+    required: false
+    default: "false"
+  registry:
+    description: Container registry host.
+    required: false
+    default: ghcr.io
+  image_name:
+    description: Lowercase image repository name.
+    required: false
+    default: 0bu/solarbank-bot
+  token:
+    description: Registry token (required when push is true).
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Read Go patch version from the pinned builder
+      id: toolchain
+      shell: bash
+      run: |
+        builder=$(awk '$1 == "FROM" && $(NF-1) == "AS" && $NF == "build" { print $(NF-2) }' Dockerfile)
+        docker pull "$builder"
+        version=$(docker image inspect "$builder" | jq -er '.[0].Config.Env[] | select(startswith("GOLANG_VERSION=")) | split("=")[1]')
+        [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
+    - name: Vulnerability scan
+      uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+      with:
+        go-version-input: ${{ steps.toolchain.outputs.version }}
+        go-package: ./...
+        repo-checkout: false
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+    - name: Log in to GHCR
+      if: inputs.push == 'true'
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ${{ inputs.registry }}
+        username: ${{ github.actor }}
+        password: ${{ inputs.token }}
+
+    - name: Compute build metadata vars
+      id: vars
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        if [[ -n "$INPUT_VERSION" ]]; then
+          echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+        else
+          echo "version=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+        fi
+        echo "commit=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+
+    - name: Compute image metadata
+      id: meta
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+      with:
+        images: ${{ inputs.registry }}/${{ inputs.image_name }}
+        flavor: |
+          latest=false
+        tags: |
+          type=raw,value=${{ inputs.version || 'dev' }},enable=${{ inputs.version != '' }}
+          type=ref,event=pr,enable=${{ inputs.version == '' }}
+          type=sha,enable=${{ inputs.version == '' && github.event_name != 'pull_request' }}
+        labels: |
+          org.opencontainers.image.version=${{ steps.vars.outputs.version }}
+
+    - name: Check for an already published release image
+      id: published
+      if: inputs.push == 'true' && inputs.version != ''
+      shell: bash
+      env:
+        RELEASE_IMAGE: ${{ steps.meta.outputs.tags }}
+      run: |
+        present=$(scripts/release-image-exists.sh "$RELEASE_IMAGE" "$(git rev-parse HEAD)")
+        echo "present=$present" >> "$GITHUB_OUTPUT"
+
+    - name: Build and push
+      if: steps.published.outputs.present != 'true'
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: .
+        file: ./Dockerfile
+        platforms: linux/amd64,linux/arm64
+        push: ${{ inputs.push == 'true' }}
+        tags: ${{ steps.meta.outputs.tags }}
+        labels: ${{ steps.meta.outputs.labels }}
+        build-args: |
+          VERSION=${{ steps.vars.outputs.version }}
+          COMMIT=${{ steps.vars.outputs.commit }}
+        cache-from: type=gha
+        cache-to: ${{ inputs.push == 'true' && 'type=gha,mode=max' || '' }}
+        provenance: true
+        sbom: true
