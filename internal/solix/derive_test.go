@@ -229,16 +229,19 @@ func TestDeriveBatteryEnergyFallbackAndNaNSafety(t *testing.T) {
 	}
 
 	// NominalBatteryUnitWh exposes single-source-of-truth per-module nominal capacities.
-	for model, want := range map[string]float64{
-		"A17C5":   2688,
-		" a17c5 ": 2688,
-		"A17C0":   1600,
-		"A17C3":   1600,
-		"AE103":   5024,
-		"UNKNOWN": 0,
+	for _, tc := range []struct {
+		model string
+		want  float64
+	}{
+		{"A17C5", 2688},
+		{" a17c5 ", 2688},
+		{"A17C0", 1600},
+		{"A17C3", 1600},
+		{"AE103", 5024},
+		{"UNKNOWN", 0},
 	} {
-		if got := NominalBatteryUnitWh(model); got != want {
-			t.Errorf("NominalBatteryUnitWh(%q) = %v, want %v", model, got, want)
+		if got := NominalBatteryUnitWh(tc.model); got != tc.want {
+			t.Errorf("NominalBatteryUnitWh(%q) = %v, want %v", tc.model, got, tc.want)
 		}
 	}
 }
