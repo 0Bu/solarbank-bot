@@ -491,3 +491,80 @@ func TestClientInvalidatesTokenAfterRetryExhaustedAndTruncatesErrors(t *testing.
 		}
 	})
 }
+
+func TestClientGetBindDevicesAndUpgradeRecord(t *testing.T) {
+	var seenUpgradeBody map[string]any
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case PathLogin:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"user_id":          "u1",
+					"auth_token":       "tok",
+					"token_expires_at": time.Now().Add(time.Hour).UnixMilli(),
+				},
+			})
+		case PathGetBindDevices:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"data": []map[string]any{
+						{
+							"device_sn":         "SN17C5TEST0001",
+							"product_code":      "A17C5",
+							"device_name":       "Solarbank 3 E2700 Pro",
+							"device_sw_version": "v1.0.5.8",
+						},
+					},
+				},
+			})
+		case PathGetUpgradeRecord:
+			_ = json.NewDecoder(r.Body).Decode(&seenUpgradeBody)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"device_sn": "SN17C5TEST0001",
+					"upgrade_record_list": []map[string]any{
+						{
+							"upgrade_time":    "2026-05-22 13:33:58",
+							"upgrade_version": "v1.0.7.1",
+							"pre_version":     "v1.0.5.8",
+							"device_sn":       "SN17C5TEST0001",
+						},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	client := NewClient(ClientOptions{
+		Email:      "bot@example.com",
+		Password:   "pw",
+		Country:    "DE",
+		BaseURL:    "https://mock.anker.local",
+		HTTPClient: newTestHTTPClient(handler),
+	})
+
+	ctx := context.Background()
+	devs, err := client.GetBindDevices(ctx)
+	if err != nil {
+		t.Fatalf("GetBindDevices: %v", err)
+	}
+	if len(devs) != 1 || devs[0].DeviceSWVersion != "v1.0.5.8" || devs[0].DeviceSN != "SN17C5TEST0001" {
+		t.Fatalf("unexpected bind devices: %+v", devs)
+	}
+
+	recs, err := client.GetUpgradeRecord(ctx, "SN17C5TEST0001")
+	if err != nil {
+		t.Fatalf("GetUpgradeRecord: %v", err)
+	}
+	if len(recs) != 1 || recs[0].UpgradeVersion != "v1.0.7.1" {
+		t.Fatalf("unexpected upgrade records: %+v", recs)
+	}
+	if seenUpgradeBody["device_sn"] != "SN17C5TEST0001" || seenUpgradeBody["type"] != float64(1) {
+		t.Errorf("unexpected upgrade record request body: %+v", seenUpgradeBody)
+	}
+}

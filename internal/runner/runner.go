@@ -26,6 +26,8 @@ type SolixAPI interface {
 	GetScheduleParam(ctx context.Context, siteID string) (solix.ScheduleParam, error)
 	GetStationParam(ctx context.Context, siteID string) (solix.StationParam, error)
 	SetScheduleParam(ctx context.Context, siteID, paramData string) error
+	GetBindDevices(ctx context.Context) ([]solix.BindDevice, error)
+	GetUpgradeRecord(ctx context.Context, deviceSN string) ([]solix.UpgradeRecord, error)
 }
 
 // Publisher is the MQTT bridge contract used by Runner.
@@ -72,22 +74,30 @@ type Runner struct {
 	reqLogs []time.Time
 
 	// Event-loop-owned runtime state (accessed only on Run goroutine or during tests).
-	siteID             string
-	siteName           string
-	discoveryPublished bool
-	cloudConnected     bool
-	lastPollAt         time.Time
-	lastSchedAt        time.Time
-	lastScen           *solix.ScenInfo
-	lastSched          *solix.ScheduleParam
-	lastStation        *solix.StationParam
+	siteID              string
+	siteName            string
+	discoveryPublished  bool
+	discoveryFirmware   string
+	cachedFirmware      string
+	cachedFirmwareSrc   string
+	knownFirmware       string
+	lastFirmwareCheckAt time.Time
+	cloudConnected      bool
+	lastPollAt          time.Time
+	lastSchedAt         time.Time
+	lastScen            *solix.ScenInfo
+	lastSched           *solix.ScheduleParam
+	lastStation         *solix.StationParam
 
 	// Exponential auth backoff state.
 	authBackoff      time.Duration
 	authBackoffUntil time.Time
 }
 
-const preWriteSchedMaxAge = 15 * time.Second
+const (
+	preWriteSchedMaxAge     = 15 * time.Second
+	firmwareRefreshInterval = 1 * time.Hour
+)
 
 // New creates a Runner.
 func New(opts Options) *Runner {
@@ -239,6 +249,7 @@ func (r *Runner) PollFast(ctx context.Context) {
 	r.lastScen = &scen
 	r.health.MarkPollSuccess(now)
 
+	r.maybeRefreshFirmware(ctx, scen, now)
 	r.publishLatestTelemetry()
 	r.publishDiagnostics()
 }
@@ -531,6 +542,78 @@ func (r *Runner) ensureSiteID(ctx context.Context) error {
 	return fmt.Errorf("multiple sites (%d) found and none matched A17C5/SOLIX_DEVICE_SN; set SOLIX_SITE_ID", len(sites))
 }
 
+func (r *Runner) maybeRefreshFirmware(ctx context.Context, scen solix.ScenInfo, now time.Time) {
+	dev, err := solix.SelectDevice(scen.SolarbankInfo, r.cfg.SolixDeviceSN)
+	if err != nil {
+		return
+	}
+	if fw := strings.TrimSpace(dev.MainVersion); fw != "" {
+		r.cachedFirmware = fw
+		r.cachedFirmwareSrc = "get_scen_info"
+		r.lastFirmwareCheckAt = now
+		return
+	}
+	if !r.lastFirmwareCheckAt.IsZero() && now.Sub(r.lastFirmwareCheckAt) < firmwareRefreshInterval {
+		return
+	}
+	r.lastFirmwareCheckAt = now
+
+	devices, err := r.api.GetBindDevices(ctx)
+	if err != nil {
+		var authErr *solix.AuthError
+		if errors.As(err, &authErr) {
+			r.handleCloudError("get_bind_devices", err)
+			return
+		}
+		r.logger.Warn("failed to fetch bound devices for firmware version", "error", err)
+	} else {
+		for _, d := range devices {
+			if strings.EqualFold(d.DeviceSN, dev.DeviceSN) {
+				if fw := strings.TrimSpace(d.DeviceSWVersion); fw != "" {
+					r.cachedFirmware = fw
+					r.cachedFirmwareSrc = "get_relate_and_bind_devices"
+					return
+				}
+			}
+		}
+	}
+
+	if dev.DeviceSN == "" {
+		return
+	}
+	records, err := r.api.GetUpgradeRecord(ctx, dev.DeviceSN)
+	if err != nil {
+		var authErr *solix.AuthError
+		if errors.As(err, &authErr) {
+			r.handleCloudError("get_upgrade_record", err)
+			return
+		}
+		r.logger.Warn("failed to fetch upgrade record for firmware version", "device_sn", dev.DeviceSN, "error", err)
+		return
+	}
+	if fw := latestUpgradeVersion(records); fw != "" {
+		r.cachedFirmware = fw
+		r.cachedFirmwareSrc = "get_upgrade_record"
+	}
+}
+
+func latestUpgradeVersion(records []solix.UpgradeRecord) string {
+	var bestVersion string
+	var bestTime string
+	for _, rec := range records {
+		v := strings.TrimSpace(rec.UpgradeVersion)
+		if v == "" {
+			continue
+		}
+		ts := strings.TrimSpace(rec.UpgradeTime)
+		if bestVersion == "" || (ts != "" && (bestTime == "" || ts > bestTime)) {
+			bestVersion = v
+			bestTime = ts
+		}
+	}
+	return bestVersion
+}
+
 func (r *Runner) publishLatestTelemetry() {
 	if r.lastScen == nil {
 		return
@@ -540,8 +623,37 @@ func (r *Runner) publishLatestTelemetry() {
 		r.logger.Error("failed to derive telemetry", "error", err)
 		return
 	}
+	if strings.TrimSpace(tel.Firmware) == "" && r.cachedFirmware != "" {
+		tel.Firmware = r.cachedFirmware
+	}
+	if fw := strings.TrimSpace(tel.Firmware); fw != "" {
+		tel.Firmware = fw
+		src := r.cachedFirmwareSrc
+		if src == "" {
+			src = "get_scen_info"
+		}
+		switch {
+		case r.knownFirmware == "":
+			r.logger.Info("detected solarbank firmware",
+				"device_sn", tel.DeviceSN,
+				"model", tel.Model,
+				"firmware", fw,
+				"source", src,
+			)
+		case fw != r.knownFirmware:
+			r.logger.Warn("solarbank firmware changed",
+				"device_sn", tel.DeviceSN,
+				"model", tel.Model,
+				"previous_firmware", r.knownFirmware,
+				"firmware", fw,
+				"source", src,
+			)
+		}
+		r.knownFirmware = fw
+	}
 
-	if r.cfg.HADiscovery && !r.discoveryPublished {
+	needDiscovery := !r.discoveryPublished || (tel.Firmware != "" && tel.Firmware != r.discoveryFirmware)
+	if r.cfg.HADiscovery && needDiscovery {
 		msgs, err := discovery.BuildAll(r.cfg.HADiscoveryPrefix, r.topics, discovery.Device{
 			DeviceSN:   tel.DeviceSN,
 			DeviceName: tel.DeviceName,
@@ -557,10 +669,12 @@ func (r *Runner) publishLatestTelemetry() {
 			r.logger.Error("failed to publish HA discovery configs", "error", err)
 		} else {
 			r.discoveryPublished = true
+			r.discoveryFirmware = tel.Firmware
 			r.logger.Info("published HA MQTT discovery configs",
 				"entities", len(msgs),
 				"entity_id_mode", r.cfg.EntityIDMode,
 				"device_sn", tel.DeviceSN,
+				"firmware", tel.Firmware,
 			)
 		}
 	}

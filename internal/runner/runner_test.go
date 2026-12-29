@@ -1,9 +1,12 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,16 +18,22 @@ import (
 )
 
 type fakeSolixAPI struct {
-	sites         []solix.SiteSummary
-	scen          solix.ScenInfo
-	sched         solix.ScheduleParam
-	station       solix.StationParam
-	setCalls      []string
-	nextErr       error
-	setErrAtCall  int // 1-based call index where SetScheduleParam returns setErr
-	setErr        error
-	getSchedCalls int
-	onRequest     func(path string)
+	sites          []solix.SiteSummary
+	scen           solix.ScenInfo
+	sched          solix.ScheduleParam
+	station        solix.StationParam
+	bindDevices    []solix.BindDevice
+	bindErr        error
+	bindCalls      int
+	upgradeRecords []solix.UpgradeRecord
+	upgradeErr     error
+	upgradeCalls   int
+	setCalls       []string
+	nextErr        error
+	setErrAtCall   int // 1-based call index where SetScheduleParam returns setErr
+	setErr         error
+	getSchedCalls  int
+	onRequest      func(path string)
 }
 
 func (f *fakeSolixAPI) GetSiteList(_ context.Context) ([]solix.SiteSummary, error) {
@@ -96,16 +105,42 @@ func (f *fakeSolixAPI) SetScheduleParam(_ context.Context, _, paramData string) 
 	return nil
 }
 
+func (f *fakeSolixAPI) GetBindDevices(_ context.Context) ([]solix.BindDevice, error) {
+	f.bindCalls++
+	if f.onRequest != nil {
+		f.onRequest(solix.PathGetBindDevices)
+	}
+	if f.bindErr != nil {
+		return nil, f.bindErr
+	}
+	return f.bindDevices, nil
+}
+
+func (f *fakeSolixAPI) GetUpgradeRecord(_ context.Context, _ string) ([]solix.UpgradeRecord, error) {
+	f.upgradeCalls++
+	if f.onRequest != nil {
+		f.onRequest(solix.PathGetUpgradeRecord)
+	}
+	if f.upgradeErr != nil {
+		return nil, f.upgradeErr
+	}
+	return f.upgradeRecords, nil
+}
+
 type fakePublisher struct {
-	discoveryCount int
-	telemetries    []solix.Telemetry
-	usageModes     []string
-	socMins        []int
-	diags          []solix.Diagnostics
+	discoveryCount     int
+	discoveryPublishes int
+	lastDiscoveryMsgs  []discovery.Message
+	telemetries        []solix.Telemetry
+	usageModes         []string
+	socMins            []int
+	diags              []solix.Diagnostics
 }
 
 func (p *fakePublisher) PublishDiscovery(msgs []discovery.Message) error {
 	p.discoveryCount = len(msgs)
+	p.discoveryPublishes++
+	p.lastDiscoveryMsgs = msgs
 	return nil
 }
 func (p *fakePublisher) PublishTelemetry(t solix.Telemetry) error {
@@ -512,4 +547,107 @@ func TestRunnerRejectsUnknownCurrentModeAndPreservesSiteName(t *testing.T) {
 	if last := pub.diags[len(pub.diags)-1].LastWriteResult; last != "rejected:state_unknown" {
 		t.Errorf("LastWriteResult = %q, want rejected:state_unknown", last)
 	}
+}
+
+func TestRunnerFirmwareTrackingFallbackAndChangeRepublish(t *testing.T) {
+	t.Run("bind_devices cached hourly and republishes discovery on firmware change", func(t *testing.T) {
+		api, pub, cfg := newTestFixture()
+		api.scen.SolarbankInfo.SolarbankList[0].MainVersion = ""
+		api.bindDevices = []solix.BindDevice{
+			{DeviceSN: "SN17C5TEST0001", ProductCode: "A17C5", DeviceSWVersion: "v1.0.5.8"},
+		}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+		r := New(Options{
+			Config:    cfg,
+			Version:   "0.2.2",
+			API:       api,
+			Publisher: pub,
+			Topics:    discovery.NewTopics(cfg.MQTTTopic),
+			Guard:     guard.New(30*time.Second, 40, func() time.Time { return now }),
+			Logger:    logger,
+			Now:       func() time.Time { return now },
+			Sleep:     func(_ context.Context, _ time.Duration) error { return nil },
+		})
+
+		ctx := context.Background()
+		r.PollFast(ctx)
+
+		if api.bindCalls != 1 || api.upgradeCalls != 0 {
+			t.Fatalf("calls = (bind=%d, upgrade=%d), want (1, 0)", api.bindCalls, api.upgradeCalls)
+		}
+		if got := pub.telemetries[len(pub.telemetries)-1].Firmware; got != "v1.0.5.8" {
+			t.Fatalf("telemetry firmware = %q, want v1.0.5.8", got)
+		}
+		if pub.discoveryPublishes != 1 || !strings.Contains(string(pub.lastDiscoveryMsgs[0].Payload), `"sw_version":"v1.0.5.8"`) {
+			t.Fatalf("expected discovery published once with sw_version v1.0.5.8 (publishes=%d)", pub.discoveryPublishes)
+		}
+		if !strings.Contains(logBuf.String(), "detected solarbank firmware") {
+			t.Errorf("expected initial firmware detection log, got %s", logBuf.String())
+		}
+
+		// Subsequent poll within 1h uses cached firmware without extra API calls or discovery republish.
+		now = now.Add(10 * time.Minute)
+		r.PollFast(ctx)
+		if api.bindCalls != 1 {
+			t.Fatalf("expected bind_devices cached within 1h, got %d calls", api.bindCalls)
+		}
+		if pub.discoveryPublishes != 1 {
+			t.Fatalf("expected no discovery republish when firmware unchanged, got %d", pub.discoveryPublishes)
+		}
+
+		// After 1h, firmware update is detected, logged, and HA Discovery is republished.
+		now = now.Add(firmwareRefreshInterval)
+		api.bindDevices[0].DeviceSWVersion = "v1.0.7.1"
+		r.PollFast(ctx)
+
+		if api.bindCalls != 2 {
+			t.Fatalf("expected bind_devices refreshed after 1h, got %d calls", api.bindCalls)
+		}
+		if got := pub.telemetries[len(pub.telemetries)-1].Firmware; got != "v1.0.7.1" {
+			t.Fatalf("telemetry firmware = %q, want v1.0.7.1", got)
+		}
+		if pub.discoveryPublishes != 2 || !strings.Contains(string(pub.lastDiscoveryMsgs[0].Payload), `"sw_version":"v1.0.7.1"`) {
+			t.Fatalf("expected discovery republished with sw_version v1.0.7.1 (publishes=%d)", pub.discoveryPublishes)
+		}
+		if !strings.Contains(logBuf.String(), "solarbank firmware changed") {
+			t.Errorf("expected firmware change warning log, got %s", logBuf.String())
+		}
+	})
+
+	t.Run("falls back to upgrade_record when bind_devices fails without dropping cloud_connected", func(t *testing.T) {
+		api, pub, cfg := newTestFixture()
+		api.scen.SolarbankInfo.SolarbankList[0].MainVersion = ""
+		api.bindErr = &solix.APIError{Path: solix.PathGetBindDevices, Code: 10000, Message: "no permission"}
+		api.upgradeRecords = []solix.UpgradeRecord{
+			{UpgradeTime: "2026-01-10 08:00:00", UpgradeVersion: "v1.0.4.0"},
+			{UpgradeTime: "2026-06-15 12:00:00", UpgradeVersion: "v1.0.6.2"},
+		}
+
+		now := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+		r := New(Options{
+			Config:    cfg,
+			Version:   "0.2.2",
+			API:       api,
+			Publisher: pub,
+			Topics:    discovery.NewTopics(cfg.MQTTTopic),
+			Guard:     guard.New(30*time.Second, 40, func() time.Time { return now }),
+			Now:       func() time.Time { return now },
+			Sleep:     func(_ context.Context, _ time.Duration) error { return nil },
+		})
+
+		r.PollFast(context.Background())
+
+		if api.bindCalls != 1 || api.upgradeCalls != 1 {
+			t.Fatalf("calls = (bind=%d, upgrade=%d), want (1, 1)", api.bindCalls, api.upgradeCalls)
+		}
+		if got := pub.telemetries[len(pub.telemetries)-1].Firmware; got != "v1.0.6.2" {
+			t.Fatalf("telemetry firmware = %q, want v1.0.6.2", got)
+		}
+		if !pub.diags[len(pub.diags)-1].CloudConnected {
+			t.Error("expected cloud_connected=true despite non-auth bind_devices error")
+		}
+	})
 }

@@ -26,6 +26,8 @@ const (
 	PathGetScenInfo      = "/power_service/v1/site/get_scen_info"
 	PathGetSiteDevParam  = "/power_service/v1/site/get_site_device_param"
 	PathSetSiteDevParam  = "/power_service/v1/site/set_site_device_param"
+	PathGetBindDevices   = "/power_service/v1/app/get_relate_and_bind_devices"
+	PathGetUpgradeRecord = "/power_service/v1/app/get_upgrade_record"
 	PathOAuthKeyExchange = "/v1/openapi/oauth/key/exchange"
 )
 
@@ -300,6 +302,30 @@ func (c *Client) GetScenInfo(ctx context.Context, siteID string) (ScenInfo, erro
 		return ScenInfo{}, err
 	}
 	return resp.Data, nil
+}
+
+// GetBindDevices fetches POST /power_service/v1/app/get_relate_and_bind_devices
+// to retrieve device metadata including device_sw_version.
+func (c *Client) GetBindDevices(ctx context.Context) ([]BindDevice, error) {
+	resp, err := doAuthenticated[BindDevicesData](ctx, c, PathGetBindDevices, map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	return resp.Data.Data, nil
+}
+
+// GetUpgradeRecord fetches POST /power_service/v1/app/get_upgrade_record
+// (type=1 for a Solarbank device) as a firmware-version fallback when
+// get_scen_info and get_relate_and_bind_devices do not expose firmware.
+func (c *Client) GetUpgradeRecord(ctx context.Context, deviceSN string) ([]UpgradeRecord, error) {
+	resp, err := doAuthenticated[UpgradeRecordData](ctx, c, PathGetUpgradeRecord, map[string]any{
+		"device_sn": deviceSN,
+		"type":      1,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp.Data.UpgradeRecordList, nil
 }
 
 // GetScheduleParam fetches param_type="6" from get_site_device_param.
