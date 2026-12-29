@@ -121,3 +121,14 @@ jobs:
             echo "::error::chart must reject logging.syslog.enabled with whitespace address"
             exit 1
           fi
+      - name: verify release automation scripts
+        run: /usr/bin/python3 scripts/test-release-scripts.py
+
+  release:
+    needs: [go, helm]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/release.yml

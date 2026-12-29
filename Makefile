@@ -3,7 +3,7 @@ VERSION ?= dev
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 
-.PHONY: all build test test-race vet fmt fmt-check lint helm-lint check clean
+.PHONY: all build test test-race vet fmt fmt-check lint helm-lint release-test check clean
 
 all: check build
 
@@ -69,7 +69,10 @@ helm-lint:
 	@! helm template solarbank-bot chart --set solix.existingSecret=solarbank-bot --set mqtt.host=mosquitto.default.svc.cluster.local --set logging.syslog.enabled=true >/dev/null 2>&1 || (echo "ERROR: syslog enabled without address must fail" && exit 1)
 	@! helm template solarbank-bot chart --set solix.existingSecret=solarbank-bot --set mqtt.host=mosquitto.default.svc.cluster.local --set logging.syslog.enabled=true --set 'logging.syslog.address=   ' >/dev/null 2>&1 || (echo "ERROR: syslog enabled with whitespace address must fail" && exit 1)
 
-check: fmt-check lint test-race helm-lint
+release-test:
+	/usr/bin/python3 scripts/test-release-scripts.py
+
+check: fmt-check lint test-race helm-lint release-test
 
 clean:
 	rm -rf bin dist coverage.txt

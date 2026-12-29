@@ -19,6 +19,11 @@ Focused Go service replacing the Home Assistant `anker_solix` custom integration
 ## Local Development
 
 ```bash
-make check    # gofmt, go vet, go test -race, helm lint + template
+make check    # gofmt, go vet, go test -race, helm lint + template, release script tests
 make build    # builds bin/solarbank-bot
 ```
+
+## Releases & Dependencies
+
+- **Dependabot** (`.github/dependabot.yml`) keeps Go modules (`gomod`), container base images (`docker`), and SHA-pinned GitHub Actions (`github-actions`) up to date via weekly grouped PRs (plus immediate security updates).
+- **Automated Releases** (`.github/workflows/release.yml`): every push or merge to `main` that changes runtime code (`*.go` excluding `*_test.go`, `go.mod`, `go.sum`, `Dockerfile`, or `.dockerignore`) automatically runs `go` + `helm` checks and `govulncheck`, builds and pushes the multi-arch GHCR image, tags `vX.Y.Z`, updates `chart/Chart.yaml` (`version` & `appVersion`) on `main` for direct ArgoCD sync, and creates a GitHub Release. Docs-only, test-only, workflow-only, and chart-only commits do not trigger a new image release.
