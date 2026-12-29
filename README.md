@@ -25,5 +25,5 @@ make build    # builds bin/solarbank-bot
 
 ## Releases & Dependencies
 
-- **Dependabot** (`.github/dependabot.yml`) keeps Go modules (`gomod`), container base images (`docker`), and SHA-pinned GitHub Actions (`github-actions`) up to date via weekly grouped PRs (plus immediate security updates).
+- **Dependabot & Auto-Merge** (`.github/dependabot.yml`, `.github/workflows/dependabot-automerge.yml`): keeps Go modules (`gomod`), container base images (`docker`), and SHA-pinned GitHub Actions (`github-actions`) up to date via weekly grouped PRs (plus immediate security updates). Verified Dependabot PRs are automatically squash-merged once all required checks (`go`, `helm`, and `docker/build` where applicable) pass, and `test.yml` is dispatched on `main` to publish any resulting image release.
 - **Automated Releases** (`.github/workflows/release.yml`): every push or merge to `main` that changes runtime code (`*.go` excluding `*_test.go`, `go.mod`, `go.sum`, `Dockerfile`, or `.dockerignore`) automatically runs `go` + `helm` checks and `govulncheck`, builds and pushes the multi-arch GHCR image, tags `vX.Y.Z`, updates `chart/Chart.yaml` (`version` & `appVersion`) on `main` for direct ArgoCD sync, and creates a GitHub Release. Docs-only, test-only, workflow-only, and chart-only commits do not trigger a new image release.

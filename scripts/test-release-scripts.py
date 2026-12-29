@@ -101,6 +101,17 @@ def test_workflow_invariants() -> None:
     test_yml = (REPO_ROOT / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
     assert "needs: [go, helm]" in test_yml
     assert "uses: ./.github/workflows/release.yml" in test_yml
+    assert "workflow_dispatch" in test_yml
+
+    automerge_yml = (
+        REPO_ROOT / ".github" / "workflows" / "dependabot-automerge.yml"
+    ).read_text(encoding="utf-8")
+    assert 'workflows: ["test", "docker"]' in automerge_yml
+    assert "group: dependabot-automerge" in automerge_yml
+    assert "actions/checkout" not in automerge_yml, "automerge must not check out untrusted PR code"
+    assert "commit.verification.verified != true" in automerge_yml
+    assert "gh pr merge" in automerge_yml
+    assert "gh workflow run test.yml" in automerge_yml
 
     release_yml = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert "group: release" in release_yml
@@ -124,6 +135,7 @@ def test_workflow_invariants() -> None:
         REPO_ROOT / ".github" / "workflows" / "test.yml",
         REPO_ROOT / ".github" / "workflows" / "docker.yml",
         REPO_ROOT / ".github" / "workflows" / "release.yml",
+        REPO_ROOT / ".github" / "workflows" / "dependabot-automerge.yml",
         REPO_ROOT / ".github" / "actions" / "build-image" / "action.yml",
     ]
     uses_re = re.compile(r"uses:\s*([^\s#]+)")
