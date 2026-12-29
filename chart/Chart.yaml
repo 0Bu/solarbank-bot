@@ -3,8 +3,8 @@ name: solarbank-bot
 description: Anker SOLIX Solarbank 3 (A17C5) Cloud REST to Home Assistant MQTT Discovery bridge
 type: application
 # version and appVersion are updated automatically by .github/workflows/release.yml
-version: 0.2.4
-appVersion: "0.2.4"
+version: 0.2.5
+appVersion: "0.2.5"
 home: https://github.com/0Bu/solarbank-bot
 sources:
   - https://github.com/0Bu/solarbank-bot
